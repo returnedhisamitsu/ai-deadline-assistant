@@ -44,3 +44,19 @@ def get_back_menu() -> InlineKeyboardMarkup:
         ]
     )
 
+
+def get_cancel_menu() -> InlineKeyboardMarkup:
+    """Создаёт кнопку отмены текущего действия."""
+
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text="❌ Отменить",
+                    callback_data="menu:main"
+                )
+            ]
+        ]
+    )
+
+
