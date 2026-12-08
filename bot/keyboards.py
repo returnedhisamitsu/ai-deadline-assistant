@@ -60,3 +60,23 @@ def get_cancel_menu() -> InlineKeyboardMarkup:
     )
 
 
+def get_question_menu(field: str) -> InlineKeyboardMarkup:
+    """Создаёт клавиатуру уточняющего вопроса."""
+
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text="🤷 Не знаю",
+                    callback_data=f"project:unknown:{field}"
+                )
+            ],
+            [
+                InlineKeyboardButton(
+                    text="❌ Отменить",
+                    callback_data="menu:main"
+                )
+            ]
+        ]
+    )
+
