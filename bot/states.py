@@ -10,3 +10,6 @@ class ProjectCreation(StatesGroup):
     waiting_for_description = State()
     waiting_for_answer = State()
     waiting_for_confirmation = State()
+    choosing_field = State()
+    waiting_for_edit_value = State()
+    waiting_for_analysis = State()

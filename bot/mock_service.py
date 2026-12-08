@@ -4,6 +4,8 @@
 до подключения настоящего Backend и AI-модуля.
 """
 
+from copy import deepcopy
+
 
 QUESTIONS = [
     (
@@ -29,14 +31,13 @@ async def collect_info(
         if item["role"] == "user"
     ]
 
-    # Первое сообщение пользователя — описание проекта.
-    # Остальные сообщения — ответы на вопросы.
     answers = user_messages[1:]
 
-    collected_data = project_draft.copy()
+    collected_data = deepcopy(project_draft)
+
     user_context = collected_data.get(
         "user_context", {}
-    ).copy()
+    )
 
     for (field, _), answer in zip(QUESTIONS, answers):
         if answer.strip().casefold() == "не знаю":
@@ -64,3 +65,30 @@ async def collect_info(
         ),
         "collected_data": collected_data,
     }
+
+
+async def update_draft(
+    project_draft: dict,
+    field: str,
+    value: str | None
+) -> dict:
+    """Имитирует изменение отдельного поля проекта."""
+
+    updated_draft = deepcopy(project_draft)
+
+    if field in ("title", "description"):
+        updated_draft[field] = value
+
+    elif field in ("experience_level", "notes"):
+        user_context = updated_draft.setdefault(
+            "user_context", {}
+        )
+
+        user_context[field] = value
+
+    else:
+        raise ValueError(
+            f"Неизвестное поле проекта: {field}"
+        )
+
+    return updated_draft
