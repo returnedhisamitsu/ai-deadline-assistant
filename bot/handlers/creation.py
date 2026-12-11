@@ -1,18 +1,11 @@
-"""Обработчики Telegram-команд и сообщений."""
+"""Создание проекта, уточняющий диалог и подтверждение данных."""
 
 from aiogram import Router, F
-from aiogram.filters import CommandStart, Command, StateFilter
-from aiogram.types import (
-    Message,
-    CallbackQuery,
-    InlineKeyboardMarkup,
-)
+from aiogram.types import Message, CallbackQuery
 from aiogram.fsm.context import FSMContext
-from aiogram.fsm.state import State
 
 from bot.keyboards import (
     EDIT_FIELDS,
-    get_main_menu,
     get_back_menu,
     get_cancel_menu,
     get_question_menu,
@@ -23,32 +16,13 @@ from bot.keyboards import (
 from bot.states import ProjectCreation
 from bot.mock_service import collect_info, update_draft
 
-
-router = Router()
-
-
-WELCOME_TEXT = (
-    "👋 Привет!\n\n"
-    "Я AI Deadline Assistant — твой интеллектуальный "
-    "помощник в планировании учебной деятельности.\n\n"
-    "📋 Разбиение заданий на подзадачи\n"
-    "📅 Индивидуальное расписание\n"
-    "📊 Отслеживание прогресса\n"
-    "🔄 Адаптивное планирование\n\n"
-    "Выбери действие:"
+from .utils import (
+    send_prompt,
+    get_active_callback_message,
 )
 
 
-HELP_TEXT = (
-    "ℹ️ Помощь\n\n"
-    "Я помогу тебе организовать учебную деятельность "
-    "и выполнить задания к дедлайну.\n\n"
-    "Доступные команды:\n"
-    "/start — запуск бота\n"
-    "/menu — главное меню\n"
-    "/help — справка\n"
-    "/cancel — отмена текущего действия"
-)
+router = Router(name="creation")
 
 
 FIELD_LIMITS = {
@@ -57,66 +31,6 @@ FIELD_LIMITS = {
     "experience_level": 300,
     "notes": 300,
 }
-
-
-async def send_prompt(
-    message: Message,
-    state: FSMContext,
-    text: str,
-    keyboard: InlineKeyboardMarkup
-) -> None:
-    """Отправляет сообщение и запоминает его ID."""
-
-    sent_message = await message.answer(
-        text,
-        reply_markup=keyboard
-    )
-
-    await state.update_data(
-        active_message_id=sent_message.message_id
-    )
-
-
-async def get_active_callback_message(
-    callback: CallbackQuery,
-    state: FSMContext,
-    *allowed_states: State
-) -> Message | None:
-    """Проверяет состояние и актуальность кнопки."""
-
-    current_state = await state.get_state()
-
-    if allowed_states:
-        valid_states = [
-            item.state for item in allowed_states
-        ]
-
-        if current_state not in valid_states:
-            await callback.answer(
-                "Это действие уже неактуально."
-            )
-            return None
-
-    if not isinstance(callback.message, Message):
-        await callback.answer(
-            "Сообщение недоступно."
-        )
-        return None
-
-    if current_state is not None:
-        data = await state.get_data()
-
-        active_message_id = data.get(
-            "active_message_id"
-        )
-
-        if callback.message.message_id != active_message_id:
-            await callback.answer(
-                "Используй кнопки последнего сообщения."
-            )
-            return None
-
-    return callback.message
 
 
 def format_project_summary(
@@ -256,60 +170,6 @@ async def process_question_answer(
     await show_dialog_step(
         message,
         state
-    )
-
-
-@router.message(CommandStart())
-async def start_handler(
-    message: Message,
-    state: FSMContext
-) -> None:
-    """Обрабатывает команду /start."""
-
-    await state.clear()
-
-    await message.answer(
-        WELCOME_TEXT,
-        reply_markup=get_main_menu()
-    )
-
-
-@router.message(Command("menu"))
-async def menu_handler(
-    message: Message,
-    state: FSMContext
-) -> None:
-    """Открывает главное меню."""
-
-    await state.clear()
-
-    await message.answer(
-        "🏠 Главное меню",
-        reply_markup=get_main_menu()
-    )
-
-
-@router.message(Command("help"))
-async def help_command_handler(
-    message: Message
-) -> None:
-    """Обрабатывает команду /help."""
-
-    await message.answer(HELP_TEXT)
-
-
-@router.message(Command("cancel"))
-async def cancel_handler(
-    message: Message,
-    state: FSMContext
-) -> None:
-    """Отменяет текущее действие."""
-
-    await state.clear()
-
-    await message.answer(
-        "Действие отменено.",
-        reply_markup=get_main_menu()
     )
 
 
@@ -802,96 +662,4 @@ async def waiting_analysis_handler(
         "Исходные данные уже подтверждены.\n\n"
         "Анализ проекта пока в разработке.\n"
         "Используй /menu для возврата в меню."
-    )
-
-
-@router.message(
-    StateFilter(
-        ProjectCreation.waiting_for_title,
-        ProjectCreation.waiting_for_description,
-        ProjectCreation.waiting_for_answer,
-        ProjectCreation.waiting_for_edit_value
-    )
-)
-async def invalid_input_handler(
-    message: Message
-) -> None:
-    """Обрабатывает неподходящий формат ввода."""
-
-    await message.answer(
-        "Пожалуйста, отправь обычное текстовое "
-        "сообщение или используй /cancel для отмены."
-    )
-
-
-@router.callback_query(F.data == "project:list")
-async def projects_handler(
-    callback: CallbackQuery,
-    state: FSMContext
-) -> None:
-    """Обрабатывает кнопку списка проектов."""
-
-    message = await get_active_callback_message(
-        callback,
-        state
-    )
-
-    if message is None:
-        return
-
-    await callback.answer()
-    await state.clear()
-
-    await message.edit_text(
-        "📁 Мои проекты\n\n"
-        "Список проектов пока в разработке.",
-        reply_markup=get_back_menu()
-    )
-
-
-@router.callback_query(F.data == "menu:help")
-async def help_handler(
-    callback: CallbackQuery,
-    state: FSMContext
-) -> None:
-    """Отображает справочную информацию."""
-
-    message = await get_active_callback_message(
-        callback,
-        state
-    )
-
-    if message is None:
-        return
-
-    await callback.answer()
-    await state.clear()
-
-    await message.edit_text(
-        HELP_TEXT,
-        reply_markup=get_back_menu()
-    )
-
-
-@router.callback_query(F.data == "menu:main")
-async def back_to_menu_handler(
-    callback: CallbackQuery,
-    state: FSMContext
-) -> None:
-    """Возвращает пользователя в главное меню."""
-
-    message = await get_active_callback_message(
-        callback,
-        state
-    )
-
-    if message is None:
-        return
-
-    await callback.answer()
-    await state.clear()
-
-    await message.edit_text(
-        "🏠 Главное меню",
-        reply_markup=get_main_menu()
     )
