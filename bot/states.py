@@ -13,3 +13,4 @@ class ProjectCreation(StatesGroup):
     choosing_field = State()
     waiting_for_edit_value = State()
     waiting_for_analysis = State()
+    analysis_ready = State()

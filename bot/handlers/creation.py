@@ -6,7 +6,6 @@ from aiogram.fsm.context import FSMContext
 
 from bot.keyboards import (
     EDIT_FIELDS,
-    get_back_menu,
     get_cancel_menu,
     get_question_menu,
     get_confirmation_menu,
@@ -16,6 +15,7 @@ from bot.keyboards import (
 from bot.states import ProjectCreation
 from bot.mock_service import collect_info, update_draft
 
+from .analysis import show_analysis
 from .utils import (
     send_prompt,
     get_active_callback_message,
@@ -387,7 +387,7 @@ async def confirm_project_handler(
     callback: CallbackQuery,
     state: FSMContext
 ) -> None:
-    """Подтверждает собранные данные в тестовом режиме."""
+    """Подтверждает исходные данные и запускает анализ."""
 
     message = await get_active_callback_message(
         callback,
@@ -398,11 +398,6 @@ async def confirm_project_handler(
     if message is None:
         return
 
-    await callback.answer()
-
-    data = await state.get_data()
-    project_draft = data["project_draft"]
-
     await state.update_data(
         confirmed=True
     )
@@ -411,16 +406,14 @@ async def confirm_project_handler(
         ProjectCreation.waiting_for_analysis
     )
 
+    await callback.answer()
+
     await message.edit_text(
         "✅ Исходные данные подтверждены!\n\n"
-        f"Проект: {project_draft['title']}\n\n"
-        "Данные готовы к передаче на анализ.\n\n"
-        "Анализ проекта и создание подзадач "
-        "будут добавлены следующим этапом.\n\n"
-        "Тестовый режим: данные пока не сохранены "
-        "в базе данных.",
-        reply_markup=get_back_menu()
+        "Подготавливаю результат анализа…"
     )
+
+    await show_analysis(message, state)
 
 
 @router.callback_query(F.data == "project:edit")
@@ -629,9 +622,7 @@ async def back_to_summary_handler(
 @router.message(
     ProjectCreation.waiting_for_confirmation
 )
-async def waiting_confirmation_handler(
-    message: Message
-) -> None:
+async def waiting_confirmation_handler(message: Message) -> None:
     """Обрабатывает сообщения во время подтверждения."""
 
     await message.answer(
@@ -641,25 +632,10 @@ async def waiting_confirmation_handler(
 
 
 @router.message(ProjectCreation.choosing_field)
-async def waiting_field_handler(
-    message: Message
-) -> None:
+async def waiting_field_handler(message: Message) -> None:
     """Напоминает о необходимости выбрать поле."""
 
     await message.answer(
         "Выбери поле для изменения "
         "с помощью кнопок."
-    )
-
-
-@router.message(ProjectCreation.waiting_for_analysis)
-async def waiting_analysis_handler(
-    message: Message
-) -> None:
-    """Обрабатывает сообщения после подтверждения."""
-
-    await message.answer(
-        "Исходные данные уже подтверждены.\n\n"
-        "Анализ проекта пока в разработке.\n"
-        "Используй /menu для возврата в меню."
     )
