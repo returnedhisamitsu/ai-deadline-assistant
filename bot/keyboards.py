@@ -117,7 +117,7 @@ def get_confirmation_menu() -> InlineKeyboardMarkup:
 
 
 def get_edit_menu() -> InlineKeyboardMarkup:
-    """Создаёт клавиатуру выбора поля для редактирования."""
+    """Создаёт клавиатуру выбора поля."""
 
     buttons = []
 
@@ -159,6 +159,97 @@ def get_edit_input_menu() -> InlineKeyboardMarkup:
             [
                 InlineKeyboardButton(
                     text="❌ Отменить проект",
+                    callback_data="menu:main"
+                )
+            ]
+        ]
+    )
+
+
+def get_analysis_menu() -> InlineKeyboardMarkup:
+    """Создаёт клавиатуру результата анализа."""
+
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text="📅 Получить расписание",
+                    callback_data="schedule:create"
+                )
+            ],
+            [
+                InlineKeyboardButton(
+                    text="⬅️ Главное меню",
+                    callback_data="menu:main"
+                )
+            ]
+        ]
+    )
+
+
+def get_schedule_menu(
+    can_accept: bool
+) -> InlineKeyboardMarkup:
+    """Создаёт клавиатуру предложенного расписания."""
+
+    buttons = []
+
+    if can_accept:
+        buttons.append(
+            [
+                InlineKeyboardButton(
+                    text="✅ Принять расписание",
+                    callback_data="schedule:confirm"
+                )
+            ]
+        )
+
+    buttons.extend([
+        [
+            InlineKeyboardButton(
+                text="🔄 Изменить расписание",
+                callback_data="schedule:change"
+            )
+        ],
+        [
+            InlineKeyboardButton(
+                text="❌ Отменить",
+                callback_data="menu:main"
+            )
+        ]
+    ])
+
+    return InlineKeyboardMarkup(
+        inline_keyboard=buttons
+    )
+
+
+def get_schedule_limit_menu() -> InlineKeyboardMarkup:
+    """Создаёт клавиатуру выбора дневного лимита."""
+
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text="30 минут",
+                    callback_data="schedule:limit:30"
+                )
+            ],
+            [
+                InlineKeyboardButton(
+                    text="90 минут",
+                    callback_data="schedule:limit:90"
+                )
+            ],
+            [
+                InlineKeyboardButton(
+                    text="⬅️ Назад к расписанию",
+                    callback_data="schedule:back"
+                )
+            ],
+            [
+                InlineKeyboardButton(
+                    text="❌ Отменить",
                     callback_data="menu:main"
                 )
             ]

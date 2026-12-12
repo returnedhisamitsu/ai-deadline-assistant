@@ -14,3 +14,6 @@ class ProjectCreation(StatesGroup):
     waiting_for_edit_value = State()
     waiting_for_analysis = State()
     analysis_ready = State()
+    waiting_for_schedule_confirmation = State()
+    choosing_schedule_limit = State()
+    schedule_accepted = State()

@@ -7,7 +7,10 @@ from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
 from aiogram.types import Message
 
-from bot.keyboards import get_back_menu
+from bot.keyboards import (
+    get_back_menu,
+    get_analysis_menu,
+)
 from bot.mock_analysis import analyze_project
 from bot.states import ProjectCreation
 
@@ -32,22 +35,32 @@ PRIORITY_LABELS = {
 
 
 def format_duration(minutes: int) -> str:
-    """Преобразует минуты в удобный для пользователя формат."""
+    """Преобразует минуты в удобный формат."""
 
     hours, remaining = divmod(minutes, 60)
 
     if hours and remaining:
         return f"{hours} ч {remaining} мин"
+
     if hours:
         return f"{hours} ч"
+
     return f"{remaining} мин"
 
 
 def format_analysis(result: dict) -> str:
-    """Формирует текст анализа без изменения исходных данных."""
+    """Формирует текст анализа."""
 
-    tasks = sorted(result["tasks"], key=lambda task: task["order"])
-    total_minutes = sum(task["estimated_minutes"] for task in tasks)
+    tasks = sorted(
+        result["tasks"],
+        key=lambda task: task["order"]
+    )
+
+    total_minutes = sum(
+        task["estimated_minutes"]
+        for task in tasks
+    )
+
     difficulty = DIFFICULTY_LABELS.get(
         result["difficulty"],
         result["difficulty"]
@@ -72,7 +85,10 @@ def format_analysis(result: dict) -> str:
             task["priority"],
             task["priority"]
         )
-        duration = format_duration(task["estimated_minutes"])
+
+        duration = format_duration(
+            task["estimated_minutes"]
+        )
 
         lines.extend([
             "",
@@ -84,8 +100,7 @@ def format_analysis(result: dict) -> str:
 
     lines.extend([
         "",
-        "Следующий этап — формирование расписания.",
-        "Пока результат хранится только в памяти бота.",
+        "Теперь можно получить расписание выполнения.",
     ])
 
     return "\n".join(lines)
@@ -95,40 +110,51 @@ async def show_analysis(
     message: Message,
     state: FSMContext
 ) -> None:
-    """Запрашивает анализ у временного сервиса и показывает результат."""
+    """Запрашивает анализ и показывает его результат."""
 
     data = await state.get_data()
 
     if not data.get("confirmed"):
-        await message.answer("Сначала подтверди данные проекта.")
+        await message.answer(
+            "Сначала подтверди данные проекта."
+        )
         return
 
     try:
-        result = await analyze_project(data["project_draft"])
+        result = await analyze_project(
+            data["project_draft"]
+        )
 
         if result.get("status") != "analysis_ready":
-            raise ValueError("Сервис не вернул готовый анализ")
+            raise ValueError(
+                "Сервис не вернул готовый анализ"
+            )
 
         text = format_analysis(result)
 
     except Exception:
         logger.exception(
-            "Не удалось получить или отобразить анализ проекта"
+            "Не удалось получить анализ проекта"
         )
 
         await send_prompt(
             message,
             state,
-            "Не удалось подготовить анализ. "
+            "Не удалось подготовить анализ.\n\n"
             "Введи /retry для повторной попытки "
             "или вернись в меню.",
-            get_back_menu(),
+            get_back_menu()
         )
+
         return
 
-    await state.update_data(analysis_result=result)
+    await state.update_data(
+        analysis_result=result
+    )
 
-    await state.set_state(ProjectCreation.analysis_ready)
+    await state.set_state(
+        ProjectCreation.analysis_ready
+    )
 
     while len(text) > 3500:
         split_at = text.rfind("\n", 0, 3500)
@@ -136,7 +162,9 @@ async def show_analysis(
         if split_at <= 0:
             split_at = 3500
 
-        await message.answer(text[:split_at])
+        await message.answer(
+            text[:split_at]
+        )
 
         text = text[split_at:].lstrip("\n")
 
@@ -144,7 +172,7 @@ async def show_analysis(
         message,
         state,
         text,
-        get_back_menu()
+        get_analysis_menu()
     )
 
 
@@ -156,26 +184,35 @@ async def retry_analysis_handler(
     message: Message,
     state: FSMContext
 ) -> None:
-    """Повторяет попытку анализа, не удаляя черновик."""
+    """Повторяет попытку анализа."""
 
     await show_analysis(message, state)
 
 
-@router.message(ProjectCreation.waiting_for_analysis)
-async def waiting_analysis_handler(message: Message) -> None:
+@router.message(
+    ProjectCreation.waiting_for_analysis
+)
+async def waiting_analysis_handler(
+    message: Message
+) -> None:
     """Обрабатывает сообщения во время ожидания анализа."""
 
     await message.answer(
-        "Анализ ещё не завершён. "
+        "Анализ ещё не завершён.\n"
         "Если произошла ошибка, используй /retry."
     )
 
 
-@router.message(ProjectCreation.analysis_ready)
-async def analysis_ready_handler(message: Message) -> None:
-    """Обрабатывает сообщения после вывода анализа."""
+@router.message(
+    ProjectCreation.analysis_ready
+)
+async def analysis_ready_handler(
+    message: Message
+) -> None:
+    """Обрабатывает сообщения после анализа."""
 
     await message.answer(
-        "Анализ готов. Расписание добавим на следующем этапе.\n"
-        "Используй /menu для возврата в меню."
+        "Анализ готов.\n\n"
+        "Нажми кнопку «Получить расписание» "
+        "под результатом анализа."
     )
