@@ -92,31 +92,6 @@ async def cancel_handler(
     )
 
 
-@router.callback_query(F.data == "project:list")
-async def projects_handler(
-    callback: CallbackQuery,
-    state: FSMContext
-) -> None:
-    """Обрабатывает кнопку списка проектов."""
-
-    message = await get_active_callback_message(
-        callback,
-        state
-    )
-
-    if message is None:
-        return
-
-    await callback.answer()
-    await state.clear()
-
-    await message.edit_text(
-        "📁 Мои проекты\n\n"
-        "Список проектов пока в разработке.",
-        reply_markup=get_back_menu()
-    )
-
-
 @router.callback_query(F.data == "menu:help")
 async def help_handler(
     callback: CallbackQuery,
