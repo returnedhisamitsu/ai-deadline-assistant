@@ -1,6 +1,12 @@
 """Клавиатуры и кнопки Telegram."""
 
-from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+from aiogram.types import (
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    WebAppInfo,
+)
+
+from config import get_mini_app_url
 
 
 EDIT_FIELDS = {
@@ -14,27 +20,46 @@ EDIT_FIELDS = {
 def get_main_menu() -> InlineKeyboardMarkup:
     """Создаёт клавиатуру главного меню."""
 
-    return InlineKeyboardMarkup(
-        inline_keyboard=[
+    buttons = [
+        [
+            InlineKeyboardButton(
+                text="➕ Создать проект",
+                callback_data="project:create"
+            )
+        ],
+        [
+            InlineKeyboardButton(
+                text="📁 Мои проекты",
+                callback_data="project:list"
+            )
+        ]
+    ]
+
+    mini_app_url = get_mini_app_url()
+
+    if mini_app_url:
+        buttons.append(
             [
                 InlineKeyboardButton(
-                    text="➕ Создать проект",
-                    callback_data="project:create"
-                )
-            ],
-            [
-                InlineKeyboardButton(
-                    text="📁 Мои проекты",
-                    callback_data="project:list"
-                )
-            ],
-            [
-                InlineKeyboardButton(
-                    text="ℹ️ Помощь",
-                    callback_data="menu:help"
+                    text="📊 Открыть Mini App",
+                    web_app=WebAppInfo(
+                        url=mini_app_url
+                    )
                 )
             ]
+        )
+
+    buttons.append(
+        [
+            InlineKeyboardButton(
+                text="ℹ️ Помощь",
+                callback_data="menu:help"
+            )
         ]
+    )
+
+    return InlineKeyboardMarkup(
+        inline_keyboard=buttons
     )
 
 
