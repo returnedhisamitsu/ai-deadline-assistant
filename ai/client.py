@@ -5,6 +5,7 @@ import os
 from dotenv import load_dotenv
 from groq import Groq
 
+
 def create_groq_client() -> Groq:
     """Создаёт и возвращает клиент Groq API."""
 
