@@ -1,77 +1,6 @@
 const tg = window.Telegram?.WebApp;
 
-const projects = [
-    {
-        project: {
-            id: "project_001",
-            title: "Проект по Python",
-            description: "Разработать AI Deadline Assistant.",
-            domain: "programming",
-            deadline: "2026-12-19",
-            daily_available_minutes: 120,
-            status: "active"
-        },
-
-        tasks: [
-            {
-                id: "task_001",
-                title: "Разработка Telegram-интерфейса",
-                estimated_minutes: 180,
-                status: "completed"
-            },
-            {
-                id: "task_002",
-                title: "Интеграция Backend",
-                estimated_minutes: 90,
-                status: "pending"
-            },
-            {
-                id: "task_003",
-                title: "Итоговое тестирование",
-                estimated_minutes: 30,
-                status: "pending"
-            }
-        ],
-
-        schedule: {
-            project_id: "project_001",
-            version: 1,
-            proposed_by: "python",
-            validation_status: "valid",
-            status: "active",
-
-            days: [
-                {
-                    date: "2026-12-17",
-                    items: [
-                        {
-                            task_id: "task_002",
-                            planned_minutes: 90
-                        }
-                    ]
-                },
-                {
-                    date: "2026-12-18",
-                    items: [
-                        {
-                            task_id: "task_003",
-                            planned_minutes: 30
-                        }
-                    ]
-                }
-            ]
-        },
-
-        progress: {
-            project_id: "project_001",
-            completed_tasks: 1,
-            total_tasks: 3,
-            completed_weight_minutes: 180,
-            total_weight_minutes: 300,
-            progress_percent: 60
-        }
-    }
-];
+let projects = [];
 
 const projectsScreen =
     document.getElementById("projects-screen");
@@ -151,6 +80,89 @@ function getPercent(progress) {
     }
 
     return Math.max(0, Math.min(100, value));
+}
+
+async function fetchProjects() {
+    const response = await fetch("/api/projects", {
+        method: "GET",
+        cache: "no-store"
+    });
+
+    if (!response.ok) {
+        throw new Error(
+            `HTTP error: ${response.status}`
+        );
+    }
+
+    const data = await response.json();
+
+    if (!Array.isArray(data.projects)) {
+        throw new Error(
+            "Некорректный формат ответа сервера"
+        );
+    }
+
+    return data.projects;
+}
+
+async function loadProjects() {
+    projectsList.replaceChildren(
+        createElement(
+            "p",
+            "empty-message",
+            "Загрузка проектов..."
+        )
+    );
+
+    try {
+        projects = await fetchProjects();
+
+        renderProjects();
+
+    } catch (error) {
+        console.error(
+            "Ошибка загрузки проектов:",
+            error
+        );
+
+        projects = [];
+
+        const card = createElement(
+            "article",
+            "card center"
+        );
+
+        const message = createElement(
+            "p",
+            "",
+            "Не удалось загрузить проекты."
+        );
+
+        const description = createElement(
+            "p",
+            "meta",
+            "Проверь подключение к серверу и попробуй снова."
+        );
+
+        const retryButton = createElement(
+            "button",
+            "primary-button",
+            "Повторить попытку"
+        );
+
+        retryButton.addEventListener(
+            "click",
+            loadProjects
+        );
+
+        card.append(
+            message,
+            description,
+            retryButton
+        );
+
+        projectsList.replaceChildren(card);
+    }
 }
 
 function createProjectCard(data) {
@@ -451,7 +463,7 @@ document.getElementById("back-button")
 
 tg?.BackButton?.onClick(showProjects);
 
-renderProjects();
-
 tg?.ready();
 tg?.expand();
+
+loadProjects();
