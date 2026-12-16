@@ -3,15 +3,17 @@ import json
 from typing import Any
 from groq import Groq
 from ai.schemas import ANALYSIS_SCHEMA, CONVERSATION_SCHEMA
+from pydantic import BaseModel
+from ai.models import ConversationResponse, AnalysisResponse
 
 
 def _json_default(value: Any) -> Any:
     """Преобразует дополнительные типы данных в JSON-совместимый формат."""
 
-    if hasattr(value, "model_dump"):  # Pydentic v2
+    if hasattr(value, "model_dump"):  # Pydantic v2
         return value.model_dump(mode="json")
 
-    if hasattr(value, "dict"):  # Pydentic v1
+    if hasattr(value, "dict"):  # Pydantic v1
         return value.dict()
 
     if hasattr(value, "isoformat"):  # валидация от date и других нестандартных совместимых структур
@@ -38,7 +40,8 @@ def _request_structured_response(
     model: str,
     messages: list[dict[str, str]],
     schema_name: str,
-    schema: dict[str, Any]
+    schema: dict[str, Any],
+    response_model: type[BaseModel]
 ) -> dict[str, Any]:
     """Отправляет запрос к Groq и возвращает JSON-ответ."""
 
@@ -68,7 +71,9 @@ def _request_structured_response(
     except json.JSONDecodeError as error:
         raise ValueError("Не удалось разобрать JSON-ответ Groq.") from error
 
-    return result
+    validated_result = response_model.model_validate(result)
+
+    return validated_result.model_dump(mode="json")
 
 
 def generate_conversation_response(
@@ -100,7 +105,8 @@ def generate_conversation_response(
         model=model,
         messages=messages,
         schema_name="conversation_response",
-        schema=CONVERSATION_SCHEMA
+        schema=CONVERSATION_SCHEMA,
+        response_model=ConversationResponse
     )
 
 
@@ -134,5 +140,6 @@ def generate_project_plan(
         model=model,
         messages=messages,
         schema_name="analysis_result",
-        schema=ANALYSIS_SCHEMA
+        schema=ANALYSIS_SCHEMA,
+        response_model=AnalysisResponse
     )
