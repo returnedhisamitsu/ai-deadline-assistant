@@ -2,6 +2,7 @@ from pathlib import Path
 
 from aiohttp import web
 
+from telegram_auth import get_authenticated_user_id
 
 BASE_DIR = Path(__file__).resolve().parent
 MINI_APP_DIR = BASE_DIR / "mini_app"
@@ -108,9 +109,32 @@ async def health_handler(
 async def projects_handler(
     request: web.Request,
 ) -> web.Response:
-    return web.json_response({
-        "projects": DEMO_PROJECTS,
-    })
+    authorization = request.headers.get(
+        "Authorization", ""
+    )
+
+    scheme, _, init_data = authorization.partition(" ")
+
+    if scheme.lower() != "tma" or not init_data:
+        return web.json_response(
+            {"error": "Требуется авторизация Telegram"},
+            status=401,
+            headers={"Cache-Control": "no-store"},
+        )
+
+    user_id = get_authenticated_user_id(init_data)
+
+    if user_id is None:
+        return web.json_response(
+            {"error": "Недействительные данные авторизации"},
+            status=401,
+            headers={"Cache-Control": "no-store"},
+        )
+
+    return web.json_response(
+        {"projects": DEMO_PROJECTS},
+        headers={"Cache-Control": "no-store"},
+    )
 
 def create_app() -> web.Application:
     app = web.Application()

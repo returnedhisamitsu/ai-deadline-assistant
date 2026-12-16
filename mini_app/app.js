@@ -1,3 +1,4 @@
+
 const tg = window.Telegram?.WebApp;
 
 let projects = [];
@@ -83,10 +84,23 @@ function getPercent(progress) {
 }
 
 async function fetchProjects() {
+    const initData = tg?.initData;
+
+    if (!initData) {
+        throw new Error("TELEGRAM_REQUIRED");
+    }
+
     const response = await fetch("/api/projects", {
         method: "GET",
-        cache: "no-store"
+        cache: "no-store",
+        headers: {
+            "Authorization": `tma ${initData}`
+        }
     });
+
+    if (response.status === 401) {
+        throw new Error("AUTH_FAILED");
+    }
 
     if (!response.ok) {
         throw new Error(
@@ -127,6 +141,33 @@ async function loadProjects() {
 
         projects = [];
 
+        let messageText =
+            "Не удалось загрузить проекты.";
+
+        let descriptionText =
+            "Проверь подключение к серверу и попробуй снова.";
+
+        let canRetry = true;
+
+        if (error.message === "TELEGRAM_REQUIRED") {
+            messageText =
+                "Открой приложение через Telegram.";
+
+            descriptionText =
+                "Для просмотра проектов необходимо запустить Mini App из бота.";
+
+            canRetry = false;
+
+        } else if (error.message === "AUTH_FAILED") {
+            messageText =
+                "Не удалось подтвердить авторизацию.";
+
+            descriptionText =
+                "Закрой Mini App и открой его заново через Telegram.";
+
+            canRetry = false;
+        }
+
         const card = createElement(
             "article",
             "card center"
@@ -135,31 +176,31 @@ async function loadProjects() {
         const message = createElement(
             "p",
             "",
-            "Не удалось загрузить проекты."
+            messageText
         );
 
         const description = createElement(
             "p",
             "meta",
-            "Проверь подключение к серверу и попробуй снова."
+            descriptionText
         );
 
-        const retryButton = createElement(
-            "button",
-            "primary-button",
-            "Повторить попытку"
-        );
+        card.append(message, description);
 
-        retryButton.addEventListener(
-            "click",
-            loadProjects
-        );
+        if (canRetry) {
+            const retryButton = createElement(
+                "button",
+                "primary-button",
+                "Повторить попытку"
+            );
 
-        card.append(
-            message,
-            description,
-            retryButton
-        );
+            retryButton.addEventListener(
+                "click",
+                loadProjects
+            );
+
+            card.append(retryButton);
+        }
 
         projectsList.replaceChildren(card);
     }
