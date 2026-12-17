@@ -2,9 +2,11 @@ import sqlite3
 from pathlib import Path
 from datetime import date, datetime, timezone
 import json
+from contextlib import closing
 
 from models import (
     Project,
+    ProjectDraft,
     Task,
     Schedule,
     ScheduleItem,
@@ -1260,33 +1262,55 @@ def create_schedule_items_table() -> None:
 # -------------------- Conversations ---------------------
 # --------------------------------------------------------
 
-def create_conversations_table() -> None:
-    """Создаёт таблицу диалогов пользователей."""
-
-    connection = get_connection()
-
-    try:
-        cursor = connection.cursor()
-
-        cursor.execute(
-            """
-            CREATE TABLE IF NOT EXISTS conversations (
-                id INTEGER PRIMARY KEY,
-                project_id INTEGER NOT NULL,
-                user_id INTEGER NOT NULL,
-                status TEXT NOT NULL DEFAULT 'collecting',
+def create_project_drafts_table() -> None:
+    with closing(get_connection()) as connection, connection:
+        connection.execute("""
+            CREATE TABLE IF NOT EXISTS project_drafts (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL UNIQUE,
+                collected_data_json TEXT NOT NULL,
                 created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL,
-
-                FOREIGN KEY (project_id) REFERENCES projects(id)
+                updated_at TEXT NOT NULL
             )
-            """
-        )
+        """)
 
-        connection.commit()
 
-    finally:
-        connection.close()
+def create_conversations_table() -> None:
+    """Создаёт таблицу или переносит существующие диалоги."""
+    with closing(get_connection()) as connection:
+        columns = connection.execute("PRAGMA table_info(conversations)").fetchall()
+        if any(row[1] == "draft_id" for row in columns):
+            return
+        connection.execute("PRAGMA foreign_keys = OFF")
+        try:
+            with connection:
+                connection.execute("BEGIN IMMEDIATE")
+                name = "conversations_new" if columns else "conversations"
+                connection.execute(f"""
+                    CREATE TABLE {name} (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        project_id INTEGER REFERENCES projects(id),
+                        draft_id INTEGER UNIQUE REFERENCES project_drafts(id),
+                        user_id INTEGER NOT NULL,
+                        status TEXT NOT NULL DEFAULT 'collecting',
+                        created_at TEXT NOT NULL,
+                        updated_at TEXT NOT NULL,
+                        CHECK ((project_id IS NULL) != (draft_id IS NULL))
+                    )
+                """)
+                if columns:
+                    connection.execute("""
+                        INSERT INTO conversations_new
+                            (id, project_id, user_id, status, created_at, updated_at)
+                        SELECT id, project_id, user_id, status, created_at, updated_at
+                        FROM conversations
+                    """)
+                    connection.execute("DROP TABLE conversations")
+                    connection.execute("ALTER TABLE conversations_new RENAME TO conversations")
+                if connection.execute("PRAGMA foreign_key_check").fetchall():
+                    raise RuntimeError("Нарушение внешних ключей при миграции.")
+        finally:
+            connection.execute("PRAGMA foreign_keys = ON")
 
 
 def create_conversation_messages_table() -> None:
@@ -1625,6 +1649,125 @@ def update_conversation_status(
 # ------------------ Initialization -----------------------
 # --------------------------------------------------------
 
+def draft_from_row(row: sqlite3.Row) -> ProjectDraft:
+    data = dict(row)
+    data["collected_data"] = json.loads(data.pop("collected_data_json"))
+    return ProjectDraft.model_validate(data)
+
+
+def create_project_draft(user_id: int, collected_data: dict | None = None) -> ProjectDraft:
+    draft = ProjectDraft(id=0, user_id=user_id, collected_data=collected_data or {})
+    now = datetime.now(timezone.utc).isoformat()
+    with closing(get_connection()) as connection, connection:
+        connection.execute("BEGIN IMMEDIATE")
+        if connection.execute("SELECT id FROM project_drafts WHERE user_id = ?", (user_id,)).fetchone():
+            raise ValueError("У пользователя уже есть черновик.")
+        cursor = connection.execute("""
+            INSERT INTO project_drafts (user_id, collected_data_json, created_at, updated_at)
+            VALUES (?, ?, ?, ?)
+        """, (user_id, json.dumps(draft.collected_data, ensure_ascii=False), now, now))
+        draft_id = cursor.lastrowid
+        connection.execute("""
+            INSERT INTO conversations (draft_id, user_id, status, created_at, updated_at)
+            VALUES (?, ?, 'collecting', ?, ?)
+        """, (draft_id, user_id, now, now))
+        return ProjectDraft(id=draft_id, user_id=user_id, collected_data=draft.collected_data,
+                            created_at=now, updated_at=now)
+
+
+def get_project_draft(user_id: int) -> ProjectDraft | None:
+    with closing(get_connection()) as connection:
+        connection.row_factory = sqlite3.Row
+        row = connection.execute("SELECT * FROM project_drafts WHERE user_id = ?", (user_id,)).fetchone()
+        return draft_from_row(row) if row else None
+
+
+def get_draft_conversation(draft_id: int, user_id: int) -> Conversation | None:
+    with closing(get_connection()) as connection:
+        connection.row_factory = sqlite3.Row
+        row = connection.execute("""
+            SELECT c.* FROM conversations c JOIN project_drafts d ON d.id = c.draft_id
+            WHERE d.id = ? AND d.user_id = ? AND c.user_id = ?
+        """, (draft_id, user_id, user_id)).fetchone()
+        return Conversation.model_validate(dict(row)) if row else None
+
+
+def save_draft_dialog_step(draft_id: int, user_id: int, collected_data: dict,
+                           messages: list[dict], status: str | None = None) -> None:
+    if status not in (None, "collecting", "ready_for_confirmation"):
+        raise ValueError("Недопустимый статус диалога.")
+    draft = ProjectDraft(id=draft_id, user_id=user_id, collected_data=collected_data)
+    now = datetime.now(timezone.utc).isoformat()
+    with closing(get_connection()) as connection, connection:
+        connection.execute("BEGIN IMMEDIATE")
+        row = connection.execute("""
+            SELECT c.id FROM conversations c JOIN project_drafts d ON d.id = c.draft_id
+            WHERE d.id = ? AND d.user_id = ? AND c.user_id = ?
+        """, (draft_id, user_id, user_id)).fetchone()
+        if row is None:
+            raise ValueError("Черновик не найден или недоступен.")
+        for message in messages:
+            msg = ConversationMessage(id=0, conversation_id=row[0], role=message["role"],
+                                      content=message["content"].strip())
+            connection.execute("""
+                INSERT INTO conversation_messages (conversation_id, role, content, created_at)
+                VALUES (?, ?, ?, ?)
+            """, (row[0], msg.role, msg.content, now))
+        connection.execute("UPDATE project_drafts SET collected_data_json = ?, updated_at = ? WHERE id = ?",
+                           (json.dumps(draft.collected_data, ensure_ascii=False), now, draft_id))
+        connection.execute("UPDATE conversations SET status = COALESCE(?, status), updated_at = ? WHERE id = ?",
+                           (status, now, row[0]))
+
+
+def update_project_draft(draft_id: int, user_id: int, collected_data: dict) -> ProjectDraft:
+    save_draft_dialog_step(draft_id, user_id, collected_data, [])
+    return get_project_draft(user_id)
+
+
+def delete_project_draft(draft_id: int, user_id: int) -> bool:
+    with closing(get_connection()) as connection, connection:
+        connection.execute("BEGIN IMMEDIATE")
+        if not connection.execute("SELECT id FROM project_drafts WHERE id = ? AND user_id = ?",
+                                  (draft_id, user_id)).fetchone():
+            return False
+        connection.execute("DELETE FROM conversation_messages WHERE conversation_id IN (SELECT id FROM conversations WHERE draft_id = ?)", (draft_id,))
+        connection.execute("DELETE FROM conversations WHERE draft_id = ?", (draft_id,))
+        connection.execute("DELETE FROM project_drafts WHERE id = ?", (draft_id,))
+        return True
+
+
+def confirm_project_draft(draft_id: int, user_id: int) -> Project:
+    with closing(get_connection()) as connection, connection:
+        connection.row_factory = sqlite3.Row
+        connection.execute("BEGIN IMMEDIATE")
+        row = connection.execute("""
+            SELECT d.*, c.id AS conversation_id, c.status AS conversation_status
+            FROM project_drafts d JOIN conversations c ON c.draft_id = d.id
+            WHERE d.id = ? AND d.user_id = ? AND c.user_id = ?
+        """, (draft_id, user_id, user_id)).fetchone()
+        if row is None or row["conversation_status"] != "ready_for_confirmation":
+            raise ValueError("Черновик недоступен или не готов к подтверждению.")
+        data = json.loads(row["collected_data_json"])
+        project = Project(id=0, user_id=user_id, title=data.get("title"),
+                          description=data.get("description"), domain=data.get("domain"),
+                          deadline=data.get("deadline"), daily_available_minutes=data.get("daily_available_minutes"),
+                          available_weekdays=data.get("available_weekdays"),
+                          user_context=json.dumps(data.get("user_context") or {}, ensure_ascii=False), status="draft")
+        cursor = connection.execute("""
+            INSERT INTO projects (user_id, title, description, domain, deadline,
+                daily_available_minutes, available_weekdays, user_context, status)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """, (user_id, project.title, project.description, project.domain, project.deadline.isoformat(),
+              project.daily_available_minutes, json.dumps(project.available_weekdays), project.user_context, project.status))
+        project.id = cursor.lastrowid
+        connection.execute("""
+            UPDATE conversations SET project_id = ?, draft_id = NULL, status = 'confirmed', updated_at = ?
+            WHERE id = ?
+        """, (project.id, datetime.now(timezone.utc).isoformat(), row["conversation_id"]))
+        connection.execute("DELETE FROM project_drafts WHERE id = ?", (draft_id,))
+        return project
+
+
 def init_database() -> None:
     """Создаёт и подготавливает базу данных."""
 
@@ -1639,5 +1782,6 @@ def init_database() -> None:
     create_active_schedule_index()
 
     # Создаём таблицы для хранения диалогов.
+    create_project_drafts_table()
     create_conversations_table()
     create_conversation_messages_table()

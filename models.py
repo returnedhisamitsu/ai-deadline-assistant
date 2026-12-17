@@ -1,7 +1,13 @@
 from datetime import date, datetime, timezone
 from typing import Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import (
+    BaseModel,
+    Field,
+    JsonValue,
+    field_validator,
+    model_validator,
+)
 
 
 class Project(BaseModel):
@@ -15,11 +21,18 @@ class Project(BaseModel):
     deadline: date
 
     daily_available_minutes: int = Field(gt=0)
-    available_weekdays: list[int] = Field(min_length=1, max_length=7)
+    available_weekdays: list[int] = Field(
+        min_length=1,
+        max_length=7,
+    )
 
     user_context: str | None = None
 
-    status: Literal["draft", "active", "completed"] = "draft"
+    status: Literal[
+        "draft",
+        "active",
+        "completed",
+    ] = "draft"
 
     @field_validator("available_weekdays")
     @classmethod
@@ -34,9 +47,30 @@ class Project(BaseModel):
                 )
 
         if len(weekdays) != len(set(weekdays)):
-            raise ValueError("Дни недели не должны повторяться")
+            raise ValueError(
+                "Дни недели не должны повторяться"
+            )
 
         return weekdays
+
+
+class ProjectDraft(BaseModel):
+    """Неполный черновик проекта."""
+
+    id: int
+    user_id: int
+
+    collected_data: dict[str, JsonValue] = Field(
+        default_factory=dict
+    )
+
+    created_at: datetime = Field(
+        default_factory=lambda: datetime.now(timezone.utc)
+    )
+
+    updated_at: datetime = Field(
+        default_factory=lambda: datetime.now(timezone.utc)
+    )
 
 
 class Task(BaseModel):
@@ -69,7 +103,9 @@ class Task(BaseModel):
             )
 
         if len(dependencies) != len(set(dependencies)):
-            raise ValueError("Зависимости не должны повторяться")
+            raise ValueError(
+                "Зависимости не должны повторяться"
+            )
 
         return dependencies
 
@@ -99,8 +135,10 @@ class Conversation(BaseModel):
     """Диалог пользователя по сбору информации о проекте."""
 
     id: int
-    project_id: int
     user_id: int
+
+    project_id: int | None = None
+    draft_id: int | None = None
 
     status: Literal[
         "collecting",
@@ -116,6 +154,18 @@ class Conversation(BaseModel):
     updated_at: datetime = Field(
         default_factory=lambda: datetime.now(timezone.utc)
     )
+
+    @model_validator(mode="after")
+    def validate_conversation_target(self):
+        """Проверяет связь диалога с проектом или черновиком."""
+
+        if (self.project_id is None) == (self.draft_id is None):
+            raise ValueError(
+                "Диалог должен быть связан либо с проектом, "
+                "либо с черновиком."
+            )
+
+        return self
 
 
 class ConversationMessage(BaseModel):
