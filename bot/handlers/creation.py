@@ -1,5 +1,11 @@
 """Создание проекта, уточняющий диалог и подтверждение данных."""
 
+import logging
+from uuid import uuid4
+
+from aiogram.filters import Command
+from aiogram.fsm.state import State, StatesGroup
+from groq import GroqError
 from aiogram import Router, F
 from aiogram.types import Message, CallbackQuery
 from aiogram.fsm.context import FSMContext
@@ -13,7 +19,7 @@ from bot.keyboards import (
     get_edit_input_menu,
 )
 from bot.states import ProjectCreation
-from bot.mock_service import collect_info, update_draft
+from services.conversation_service import collect_info, update_draft
 
 from .analysis import show_analysis
 from .utils import (
@@ -25,7 +31,19 @@ from .utils import (
 router = Router(name="creation")
 
 
+logger = logging.getLogger(__name__)
+
+
+class Survey(StatesGroup):
+    pending = State()
+    failed = State()
+
+
 FIELD_LIMITS = {
+    "deadline": 10,
+    "daily_available_minutes": 4,
+    "available_weekdays": 30,
+    "skills": 400,
     "title": 100,
     "description": 1500,
     "experience_level": 300,
@@ -49,12 +67,21 @@ def format_project_summary(
 
     notes = context.get("notes") or "Не указано"
 
+    skills = ", ".join(context.get("skills") or []) or "Не указаны"
+    days = ", ".join("Пн Вт Ср Чт Пт Сб Вс".split()[day - 1]
+                     for day in project_draft.get("available_weekdays") or [])
+    minutes = project_draft.get("daily_available_minutes")
+
     return (
         "📋 Проверь информацию о проекте\n\n"
         f"Название: {project_draft['title']}\n\n"
         f"Описание: {project_draft['description']}\n\n"
-        f"Уровень подготовки: {experience}\n"
-        f"Трудности: {notes}\n\n"
+        f"Дедлайн: {project_draft.get('deadline') or 'Не указан'}\n"
+        f"Минут в день: {minutes or 'Не указано'}\n"
+        f"Рабочие дни: {days or 'Не указаны'}\n"
+        f"Навыки: {skills[:400]}\n"
+        f"Уровень подготовки: {experience[:300]}\n"
+        f"Трудности: {notes[:300]}\n\n"
         "Всё верно?"
     )
 
@@ -96,10 +123,24 @@ async def show_dialog_step(
     project_draft = data["project_draft"]
     history = data["conversation_history"]
 
-    result = await collect_info(
-        project_draft,
-        history
-    )
+    request_id = uuid4().hex
+    await state.set_state(Survey.pending)
+    await state.update_data(survey_request=request_id)
+    try:
+        result = await collect_info(project_draft, history)
+    except (GroqError, ValueError, RuntimeError) as error:
+        logger.warning("Ошибка опроса AI (%s)", type(error).__name__)
+        if (await state.get_data()).get("survey_request") == request_id:
+            await state.set_state(Survey.failed)
+            await message.answer(
+                "Не удалось получить ответ AI. Введи /retry для повтора "
+                "или /cancel для отмены."
+            )
+        return
+
+    # Пользователь мог отменить опрос во время запроса.
+    if (await state.get_data()).get("survey_request") != request_id:
+        return
 
     collected_data = result["collected_data"]
 
@@ -145,6 +186,16 @@ async def show_dialog_step(
             "Не удалось продолжить опрос. "
             "Используй /cancel для отмены."
         )
+
+
+@router.message(Survey.failed, Command("retry"))
+async def retry_survey(message: Message, state: FSMContext) -> None:
+    await show_dialog_step(message, state)
+
+
+@router.message(Survey.pending)
+async def wait_for_survey(message: Message) -> None:
+    await message.answer("Ещё жду ответ AI. Для отмены введи /cancel.")
 
 
 async def process_question_answer(
@@ -476,12 +527,14 @@ async def choose_edit_field_handler(
     data = await state.get_data()
     project_draft = data["project_draft"]
 
-    if field in ("title", "description"):
-        current_value = project_draft.get(field)
-    else:
-        current_value = project_draft.get(
-            "user_context", {}
-        ).get(field)
+    source = project_draft["user_context"] if field in (
+        "experience_level", "notes", "skills"
+    ) else project_draft
+    current_value = source.get(field)
+    if isinstance(current_value, list):
+        current_value = ", ".join(map(str, current_value))
+    if isinstance(current_value, str):
+        current_value = current_value[:1500]
 
     current_value = current_value or "Не указано"
 
@@ -493,13 +546,14 @@ async def choose_edit_field_handler(
         ProjectCreation.waiting_for_edit_value
     )
 
-    extra_hint = ""
-
-    if field in ("experience_level", "notes"):
-        extra_hint = (
-            "\n\nЕсли не знаешь ответ, "
-            "напиши «Не знаю»."
-        )
+    extra_hint = {
+        "deadline": " Формат ГГГГ-ММ-ДД. Чтобы убрать дату, напиши «Не знаю».",
+        "daily_available_minutes": " Введи число от 1 до 1440.",
+        "available_weekdays": " Введи дни через запятую, например 1, 3, 5 (Пн = 1, Вс = 7).",
+        "skills": " Перечисли навыки через запятую или напиши «Не знаю».",
+        "notes": " Если не знаешь ответ, напиши «Не знаю».",
+        "experience_level": " Если не знаешь ответ, напиши «Не знаю».",
+    }.get(field, "")
 
     await message.edit_text(
         f"✏️ Редактирование: {EDIT_FIELDS[field]}\n\n"
@@ -552,20 +606,13 @@ async def edit_value_handler(
         )
         return
 
-    new_value = value
+    try:
+        updated_draft = update_draft(data["project_draft"], field, value)
+    except ValueError as error:
+        await message.answer(str(error))
+        return
 
-    if (
-        field in ("experience_level", "notes")
-        and value.casefold() == "не знаю"
-    ):
-        new_value = None
-
-    updated_draft = await update_draft(
-        data["project_draft"],
-        field,
-        new_value
-    )
-
+    new_value = updated_draft.get(field, updated_draft["user_context"].get(field))
     draft_edits = data.get("draft_edits", []) + [
         {
             "field": field,

@@ -10,6 +10,10 @@ from config import get_mini_app_url
 
 
 EDIT_FIELDS = {
+    "deadline": "Дедлайн",
+    "daily_available_minutes": "Минут в день",
+    "available_weekdays": "Рабочие дни",
+    "skills": "Навыки",
     "title": "Название",
     "description": "Описание",
     "experience_level": "Уровень подготовки",

@@ -15,6 +15,6 @@ def create_groq_client() -> Groq:
     if not api_key:
         raise ValueError("AI_API_KEY не найден. Проверь файл .env")
 
-    client = Groq(api_key=api_key)
+    client = Groq(api_key=api_key, timeout=30.0, max_retries=1)
 
     return client
