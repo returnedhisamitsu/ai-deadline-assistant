@@ -52,9 +52,7 @@ def format_project_summary(
 ) -> str:
     """Формирует текст сводки проекта."""
 
-    context = project_draft.get(
-        "user_context", {}
-    )
+    context = project_draft.get("user_context") or {}
 
     experience = (
         context.get("experience_level")
@@ -65,13 +63,14 @@ def format_project_summary(
 
     skills = ", ".join(context.get("skills") or []) or "Не указаны"
     days = ", ".join("Пн Вт Ср Чт Пт Сб Вс".split()[day - 1]
-                     for day in project_draft.get("available_weekdays") or [])
+                     for day in project_draft.get("available_weekdays") or []
+                     if isinstance(day, int) and 1 <= day <= 7)
     minutes = project_draft.get("daily_available_minutes")
 
     return (
         "📋 Проверь информацию о проекте\n\n"
-        f"Название: {project_draft['title']}\n\n"
-        f"Описание: {project_draft['description']}\n\n"
+        f"Название: {project_draft.get('title') or 'Не указано'}\n\n"
+        f"Описание: {project_draft.get('description') or 'Не указано'}\n\n"
         f"Дедлайн: {project_draft.get('deadline') or 'Не указан'}\n"
         f"Минут в день: {minutes or 'Не указано'}\n"
         f"Рабочие дни: {days or 'Не указаны'}\n"
@@ -473,7 +472,7 @@ async def choose_edit_field_handler(
     data = await state.get_data()
     project_draft = data["project_draft"]
 
-    source = project_draft["user_context"] if field in (
+    source = (project_draft.get("user_context") or {}) if field in (
         "experience_level", "notes", "skills"
     ) else project_draft
     current_value = source.get(field)

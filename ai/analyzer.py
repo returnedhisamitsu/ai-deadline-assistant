@@ -1,5 +1,7 @@
 """Сбор недостающей информации и анализ задания через AI API."""
+
 import json
+from datetime import date
 from typing import Any
 from groq import Groq
 from ai.schemas import ANALYSIS_SCHEMA, CONVERSATION_SCHEMA
@@ -89,6 +91,7 @@ def generate_conversation_response(
 
     full_system_prompt = (
         f"{system_prompt}\n\n"
+        f"Сегодня {date.today().isoformat()}. Дедлайн не может быть в прошлом.\n"
         f"ТЕКУЩИЕ ДАННЫЕ ПРОЕКТА:\n{project_context}"
     )
 

@@ -83,9 +83,16 @@ async def collect_info(
 
 def update_draft(project_draft: dict[str, Any], field: str, value: str) -> dict[str, Any]:
     """Явная правка пользователя может очистить значение в отличие от null от AI."""
+    # В старых черновиках отсутствующие поля могут не иметь даже ключа.
     draft = deepcopy(project_draft)
+    if draft.get("user_context") is None:
+        draft["user_context"] = {}
     unknown = value.casefold() == "не знаю"
+    # Остальные поля могут ещё требовать исправления при подтверждении.
     if field in ("title", "description"):
+        limit = 100 if field == "title" else 1500
+        if not value.strip() or len(value) > limit:
+            raise ValueError(f"Введи от 1 до {limit} символов.")
         draft[field] = value
     elif field in ("experience_level", "notes"):
         draft["user_context"][field] = None if unknown else value
@@ -97,6 +104,12 @@ def update_draft(project_draft: dict[str, Any], field: str, value: str) -> dict[
     elif field == "deadline":
         if unknown:
             raise ValueError("Для расписания необходим дедлайн.")
+        try:
+            deadline = date.fromisoformat(value)
+        except ValueError:
+            raise ValueError("Укажи существующую дату в формате ГГГГ-ММ-ДД.") from None
+        if deadline.isoformat() != value or deadline < date.today():
+            raise ValueError("Укажи сегодняшнюю или будущую дату в формате ГГГГ-ММ-ДД.")
         draft[field] = value
     elif field == "daily_available_minutes":
         if not value.isdecimal() or not 1 <= int(value) <= 1440:
@@ -106,10 +119,12 @@ def update_draft(project_draft: dict[str, Any], field: str, value: str) -> dict[
         days = value.replace(",", " ").split()
         if not days or any(len(day) != 1 or day not in "1234567" for day in days):
             raise ValueError("Укажи дни числами от 1 до 7, например 1, 3, 5.")
+        if len(set(days)) != len(days):
+            raise ValueError("Укажи каждый день недели только один раз.")
         draft[field] = [int(day) for day in days]
     else:
         raise ValueError("Неизвестное поле проекта.")
-    return _validate_draft(draft)
+    return draft
 
 
 class ConversationError(Exception):
