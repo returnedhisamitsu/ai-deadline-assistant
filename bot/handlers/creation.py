@@ -36,7 +36,7 @@ class Survey(StatesGroup):
 
 
 FIELD_LIMITS = {
-    "deadline": 10,
+    "deadline": 300,
     "daily_available_minutes": 4,
     "available_weekdays": 30,
     "skills": 400,
@@ -492,7 +492,7 @@ async def choose_edit_field_handler(
     )
 
     extra_hint = {
-        "deadline": " Формат ГГГГ-ММ-ДД.",
+        "deadline": " Можно написать «1 год», «через две недели» или «15.06.2028».",
         "daily_available_minutes": " Введи число от 1 до 1440.",
         "available_weekdays": " Введи дни через запятую, например 1, 3, 5 (Пн = 1, Вс = 7).",
         "skills": " Перечисли навыки через запятую или напиши «Не знаю».",

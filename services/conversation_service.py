@@ -14,6 +14,7 @@ from groq import APIStatusError, GroqError
 from models import Project
 from pydantic import ValidationError
 from services import draft_service as drafts
+from services.deadline import parse_deadline
 from ai.integration import AIIntegration
 from ai.models import CollectedProjectData, ConversationResponse
 
@@ -104,13 +105,10 @@ def update_draft(project_draft: dict[str, Any], field: str, value: str) -> dict[
     elif field == "deadline":
         if unknown:
             raise ValueError("Для расписания необходим дедлайн.")
-        try:
-            deadline = date.fromisoformat(value)
-        except ValueError:
-            raise ValueError("Укажи существующую дату в формате ГГГГ-ММ-ДД.") from None
-        if deadline.isoformat() != value or deadline < date.today():
-            raise ValueError("Укажи сегодняшнюю или будущую дату в формате ГГГГ-ММ-ДД.")
-        draft[field] = value
+        deadline = parse_deadline(value, date.today())
+        if deadline is None or deadline < date.today():
+            raise ValueError("Выбери сегодня или будущий день, например «через год».")
+        draft[field] = deadline.isoformat()
     elif field == "daily_available_minutes":
         if not value.isdecimal() or not 1 <= int(value) <= 1440:
             raise ValueError("Укажи количество минут от 1 до 1440.")
@@ -223,12 +221,33 @@ async def set_title(user_id: int, draft_id: int, title: str) -> None:
     await _storage(drafts.update_draft, draft_id, user_id, {"title": title.strip()})
 
 
+async def _resolve_deadline(data: dict, value: str) -> str:
+    deadline = parse_deadline(value, date.today())
+    if deadline is not None:
+        return deadline.isoformat()
+    if value.casefold() == "не знаю":
+        raise ValueError("Какой срок взять за ориентир? Например, «через месяц».")
+    # Убираем прежний срок, чтобы модель не вернула null для неизменённой даты.
+    history = [{"role": "assistant", "content": "Когда хочешь закончить проект?"},
+               {"role": "user", "content": value}]
+    try:
+        result = await collect_info({**data, "deadline": None}, history)
+    except (GroqError, RuntimeError, ValueError) as exc:
+        raise ConversationError("Не удалось уточнить дату. Попробуй «через год» или «15.06.2028».") from exc
+    deadline = result["collected_data"]["deadline"]
+    if not deadline or result["field"] == "deadline":
+        raise ValueError("Уточни, к какому дню закончить. Например, «через две недели».")
+    return deadline
+
+
 @_exclusive
 async def edit_field(user_id: int, draft_id: int, field: str, value: str) -> dict:
     saved = await _load(user_id, draft_id)
     if saved["status"] != "ready_for_confirmation":
         raise ConversationError("Опрос ещё не завершён. Открой /menu.")
     try:
+        if field == "deadline":
+            value = await _resolve_deadline(saved["project_draft"], value)
         updated = update_draft(saved["project_draft"], field, value)
     except ValueError as exc:
         raise ConversationError(str(exc)) from exc
@@ -258,6 +277,15 @@ async def process_user_message(user_id: int, draft_id: int, text: str | None = N
         draft = saved["project_draft"]
         if not draft.get("title") or not text.strip():
             raise ConversationError("Нужны название и непустой ответ.")
+        if draft.get("_question_field") == "deadline":
+            try:
+                deadline = parse_deadline(text, date.today())
+            except ValueError as exc:
+                raise ConversationError(str(exc)) from exc
+            if deadline is not None:
+                if deadline < date.today():
+                    raise ConversationError("Эта дата уже прошла. Когда хочешь закончить?")
+                draft["deadline"] = deadline.isoformat()
         draft.pop("_question_field", None)
         if not draft.get("description"):
             draft["description"] = text.strip()
@@ -290,7 +318,7 @@ async def process_user_message(user_id: int, draft_id: int, text: str | None = N
 REQUIRED_FIELD_QUESTIONS = {
     "title": "Укажи название проекта.",
     "description": "Опиши задание.",
-    "deadline": "Укажи дату завершения в формате ГГГГ-ММ-ДД.",
+    "deadline": "Когда хочешь закончить проект? Например, «через год» или «через две недели».",
     "daily_available_minutes": "Сколько минут в день ты готов заниматься? Введи число от 1 до 1440.",
     "available_weekdays": "В какие дни ты можешь заниматься? Введи числа от 1 до 7 через запятую (Пн = 1).",
 }
