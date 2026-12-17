@@ -4,6 +4,7 @@ from datetime import date
 
 from database import (
     get_project,
+    get_active_schedule,
     occupied_minutes,
     get_tasks_by_project,
     save_schedule,
@@ -235,6 +236,12 @@ def reject_schedule_for_user(schedule_id: int, user_id: int) -> bool:
         cursor = connection.execute("UPDATE schedules SET status='rejected' WHERE id=? AND status='pending' AND project_id IN (SELECT id FROM projects WHERE user_id=?)", (schedule_id, user_id))
         return cursor.rowcount == 1
 
+def _plan_items(schedule: Schedule):
+    """Порядок строк SQLite и номер версии не влияют на распределение работы."""
+    return sorted((item.scheduled_date, item.task_id, item.planned_minutes)
+                  for item in schedule.items)
+
+
 def _apply_progress(user_id: int, project_id: int, task_id: int | None,
                     remaining_minutes: int, start_date: date | None) -> Schedule | None:
     if user_id <= 0 or project_id <= 0:
@@ -279,6 +286,14 @@ def _apply_progress(user_id: int, project_id: int, task_id: int | None,
                 errors = validate_schedule(project, tasks, schedule, occupied=occupied)
                 if errors:
                     raise ValueError(" ".join(errors))
+
+        if task is None and schedule is not None:
+            active = get_active_schedule(project_id)
+            if (active is not None
+                    and active.daily_limit == project.daily_available_minutes
+                    and _plan_items(active) == _plan_items(schedule)):
+                # Повторное нажатие не должно архивировать план и отклонять предложения.
+                return active
 
         store_project_progress(connection, project, task, schedule)
         return schedule

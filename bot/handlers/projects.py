@@ -5,6 +5,7 @@ import logging
 from datetime import date
 
 from aiogram import Router, F
+from aiogram.exceptions import TelegramBadRequest
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message
 from aiogram.utils.keyboard import InlineKeyboardBuilder
@@ -171,6 +172,8 @@ async def edit_screen(
 
     keyboard.adjust(1)
 
+    if callback.data.startswith("rp:") and message.text == text:
+        notification = "Расписание уже актуально. Переносить задачи не нужно."
     await callback.answer(notification)
 
     markup = keyboard.as_markup()
@@ -178,7 +181,12 @@ async def edit_screen(
         text = text[:3900] + "\n… (часть данных не показана)"
     if message.text == text and message.reply_markup == markup:
         return
-    await message.edit_text(text, parse_mode=None, reply_markup=markup)
+    try:
+        await message.edit_text(text, parse_mode=None, reply_markup=markup)
+    except TelegramBadRequest as error:
+        # Telegram может уже показывать результат параллельного обновления.
+        if "message is not modified" not in error.message.lower():
+            raise
 
 
 async def show_project_details(
@@ -364,12 +372,12 @@ async def project_action(callback: CallbackQuery, state: FSMContext) -> None:
             plan = await asyncio.to_thread(
                 update_progress_and_reschedule, project_id, task_id, 0, user_id
             )
-            notice = ("Задача выполнена. Расписание обновлено." if plan else
+            notice = ("Задача выполнена. Оставшиеся задачи уже перепланированы." if plan else
                       "Задача выполнена. До дедлайна не хватает времени на оставшиеся задачи.")
         elif len(parts) == 2 and parts[0] == "rp":
             project_id = int(parts[1])
             await asyncio.to_thread(replan_project, user_id, project_id)
-            notice = "Расписание обновлено."
+            notice = "Расписание пересчитано."
         else:
             raise ProgressError("Открой актуальную карточку проекта.")
     except ProgressError as error:
