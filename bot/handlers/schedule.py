@@ -12,6 +12,7 @@ from aiogram.types import Message, CallbackQuery, InlineKeyboardMarkup, InlineKe
 from bot.keyboards import get_back_menu
 from bot.states import ProjectCreation
 from services import schedule_service as service
+from services.duration import parse_daily_limit
 from .analysis import format_duration
 from .utils import send_prompt, get_active_callback_message
 
@@ -23,6 +24,7 @@ def menu(can_accept=False, choosing=False):
     buttons = []
     if choosing:
         buttons.extend([[InlineKeyboardButton(text=f'{n} минут', callback_data=f'schedule:limit:{n}')] for n in (30, 60, 90, 120, 180, 240)])
+        buttons.append([InlineKeyboardButton(text='✏️ Своё время', callback_data='schedule:custom')])
         buttons.append([InlineKeyboardButton(text='Назад', callback_data='schedule:back')])
     else:
         if can_accept:
@@ -67,15 +69,19 @@ async def generate_schedule(message, state, user_id, daily_limit=None):
     if not project_id:
         await message.answer('Сначала подтверди проект и выполни анализ.')
         return
+    await state.set_state(ProjectCreation.calculating_schedule)
     try:
         view = await asyncio.to_thread(service.propose_schedule, project_id, user_id, daily_limit)
     except ValueError as exc:
-        await state.update_data(schedule_error=str(exc))
+        changes = dict(schedule_error=str(exc))
     except Exception:
         logger.exception('Ошибка генерации расписания')
-        await state.update_data(schedule_error='Не удалось создать расписание. Попробуй снова.')
+        changes = dict(schedule_error='Не удалось создать расписание. Попробуй снова.')
     else:
-        await state.update_data(schedule_view=view, schedule_error=None)
+        changes = dict(schedule_view=view, schedule_error=None)
+    if (await state.get_data()).get("project_id") != project_id:
+        return
+    await state.update_data(**changes)
     await show_current_schedule(message, state)
 
 
@@ -90,12 +96,45 @@ async def create_schedule_handler(callback: CallbackQuery, state: FSMContext):
 
 @router.callback_query(F.data == 'schedule:change')
 async def change_schedule_handler(callback: CallbackQuery, state: FSMContext):
-    message = await get_active_callback_message(callback, state, ProjectCreation.waiting_for_schedule_confirmation)
+    message = await get_active_callback_message(
+        callback, state, ProjectCreation.waiting_for_schedule_confirmation,
+        ProjectCreation.entering_schedule_limit,
+    )
     if message is None:
         return
     await callback.answer()
     await state.set_state(ProjectCreation.choosing_schedule_limit)
     await send_prompt(message, state, 'Выбери новый дневной лимит:', menu(choosing=True))
+
+
+@router.callback_query(F.data == "schedule:custom")
+async def custom_limit_handler(callback: CallbackQuery, state: FSMContext):
+    message = await get_active_callback_message(callback, state, ProjectCreation.choosing_schedule_limit)
+    if message is None:
+        return
+    await callback.answer()
+    await state.set_state(ProjectCreation.entering_schedule_limit)
+    keyboard = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="⬅️ К выбору времени", callback_data="schedule:change")],
+        [InlineKeyboardButton(text="Отклонить и выйти", callback_data="schedule:reject")],
+    ])
+    await send_prompt(
+        message, state,
+        "Сколько времени в день ты можешь выделить на проект?\n\n"
+        "Например, 6 часов, 5 ч 30 мин, 5:30 или 330 мин. "
+        "Число без единиц означает часы. Максимум — 24 часа в день.",
+        keyboard,
+    )
+
+
+@router.message(ProjectCreation.entering_schedule_limit)
+async def custom_limit_input(message: Message, state: FSMContext):
+    try:
+        minutes = parse_daily_limit(message.text or "")
+    except ValueError as error:
+        await message.answer(str(error))
+        return
+    await generate_schedule(message, state, state.key.user_id, minutes)
 
 
 @router.callback_query(F.data.in_({f'schedule:limit:{n}' for n in (30,60,90,120,180,240)}))
@@ -144,7 +183,7 @@ async def confirm_schedule_handler(callback: CallbackQuery, state: FSMContext):
 
 @router.callback_query(F.data == 'schedule:reject')
 async def reject_schedule_handler(callback: CallbackQuery, state: FSMContext):
-    message = await get_active_callback_message(callback, state, ProjectCreation.waiting_for_schedule_confirmation, ProjectCreation.choosing_schedule_limit)
+    message = await get_active_callback_message(callback, state, ProjectCreation.waiting_for_schedule_confirmation, ProjectCreation.choosing_schedule_limit, ProjectCreation.entering_schedule_limit)
     if message is None:
         return
     await callback.answer()

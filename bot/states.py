@@ -16,4 +16,6 @@ class ProjectCreation(StatesGroup):
     analysis_ready = State()
     waiting_for_schedule_confirmation = State()
     choosing_schedule_limit = State()
+    entering_schedule_limit = State()
+    calculating_schedule = State()
     schedule_accepted = State()
