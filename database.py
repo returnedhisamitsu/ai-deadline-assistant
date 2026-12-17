@@ -295,6 +295,7 @@ def delete_project(
     connection = get_connection()
 
     try:
+        connection.execute("BEGIN IMMEDIATE")
         cursor = connection.cursor()
 
         # Проверяем владельца проекта.

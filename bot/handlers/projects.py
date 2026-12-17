@@ -2,14 +2,17 @@
 
 import asyncio
 import logging
+from secrets import token_hex
 from datetime import date
 
 from aiogram import Router, F
 from aiogram.exceptions import TelegramBadRequest
 from aiogram.fsm.context import FSMContext
+from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import CallbackQuery, Message
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
+from services.project_service import remove_project
 from services.schedule_service import ProgressError, replan_project, update_progress_and_reschedule
 from services.project_view_service import get_user_project_views, get_project_view
 
@@ -19,6 +22,10 @@ from .utils import get_active_callback_message
 
 
 router = Router(name="projects")
+
+
+class ProjectDeletion(StatesGroup):
+    confirming = State()
 
 
 PROJECT_STATUS_LABELS = {
@@ -237,6 +244,7 @@ async def show_project_details(
         notification = "Все задачи выполнены! Проект завершён."
 
     buttons.extend([
+        ("🗑 Удалить проект", f"project:delete:{project['id']}"),
         ("⬅️ К списку проектов", "project:list"),
         ("🏠 Главное меню", "menu:main"),
     ])
@@ -266,6 +274,12 @@ async def projects_handler(
 
     await state.clear()
 
+    await show_project_list(callback, message)
+
+
+async def show_project_list(
+    callback: CallbackQuery, message: Message, notification: str | None = None
+) -> None:
     try:
         views = await asyncio.to_thread(get_user_project_views, callback.from_user.id)
     except Exception:
@@ -299,8 +313,75 @@ async def projects_handler(
         callback,
         message,
         text,
-        buttons
+        buttons,
+        notification
     )
+
+
+@router.callback_query(F.data.startswith("project:delete:"))
+async def ask_delete_project(callback: CallbackQuery, state: FSMContext) -> None:
+    message = await get_active_callback_message(callback, state)
+    if message is None:
+        return
+    if await state.get_state() is not None:
+        await callback.answer("Открой проект заново через /menu.")
+        return
+    try:
+        project_id = int(callback.data.removeprefix("project:delete:"))
+        view = await asyncio.to_thread(get_project_view, callback.from_user.id, project_id)
+    except (ValueError, OverflowError):
+        view = None
+    except Exception:
+        logger.exception("Ошибка проверки проекта перед удалением")
+        await callback.answer("Не удалось открыть проект.", show_alert=True)
+        return
+    if view is None:
+        await callback.answer("Проект недоступен.", show_alert=True)
+        return
+
+    token = token_hex(12)
+    await state.set_data({"delete_token": token, "delete_project_id": project_id,
+                          "active_message_id": message.message_id})
+    await state.set_state(ProjectDeletion.confirming)
+    await edit_screen(
+        callback, message,
+        f"Удалить проект «{view['project']['title']}»?\n\n"
+        "Вместе с проектом удалятся задачи, расписания, анализ и история диалога. "
+        "Восстановить их будет нельзя.",
+        [("⬅️ Отмена", f"delete:cancel:{token}"),
+         ("🗑 Да, удалить проект", f"delete:confirm:{token}")],
+    )
+
+
+@router.callback_query(F.data.startswith("delete:"))
+async def resolve_delete_project(callback: CallbackQuery, state: FSMContext) -> None:
+    message = await get_active_callback_message(callback, state, ProjectDeletion.confirming)
+    if message is None:
+        return
+    data = await state.get_data()
+    token = data.get("delete_token")
+    if not token or callback.data not in (f"delete:cancel:{token}", f"delete:confirm:{token}"):
+        await callback.answer("Это подтверждение устарело.")
+        return
+
+    project_id = data["delete_project_id"]
+    if callback.data == f"delete:cancel:{token}":
+        await state.clear()
+        await show_project_details(callback, message, str(project_id))
+        return
+
+    # Одноразовое подтверждение погашаем до передачи управления в поток SQLite.
+    await state.clear()
+    try:
+        await asyncio.to_thread(remove_project, project_id, callback.from_user.id)
+    except ValueError:
+        await show_project_list(callback, message, "Проект уже удалён или недоступен.")
+        return
+    except Exception:
+        logger.exception("Ошибка удаления проекта")
+        await show_project_list(callback, message, "Не удалось удалить проект. Попробуй снова.")
+        return
+    await show_project_list(callback, message, "Проект удалён.")
 
 
 @router.callback_query(F.data.startswith("project:open:"))
