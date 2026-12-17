@@ -6,8 +6,6 @@ from database import (
     get_tasks_by_project,
     save_schedule,
     get_schedule,
-    confirm_schedule as confirm_schedule_in_db,
-    reject_schedule as reject_schedule_in_db,
     get_task,
     get_next_schedule_id,
     update_task,
@@ -21,7 +19,8 @@ from services.progress import (
 )
 from services.planner import create_schedule, reschedule_schedule
 from services.schedule_validator import validate_schedule
-
+from contextlib import closing, contextmanager
+from database import get_connection
 
 def create_and_save_schedule(
     project_id: int,
@@ -133,31 +132,6 @@ def reschedule_and_save_schedule(
     return saved_schedule
 
 
-
-
-
-def confirm_schedule_for_user(schedule_id: int) -> bool:
-    """Подтверждает расписание по запросу пользователя."""
-
-    if schedule_id <= 0:
-        raise ValueError("ID расписания должен быть положительным.")
-
-    return confirm_schedule_in_db(schedule_id)
-
-
-def reject_schedule_for_user(schedule_id: int) -> bool:
-    """Отклоняет расписание по запросу пользователя."""
-
-    if schedule_id <= 0:
-        raise ValueError("ID расписания должен быть положительным.")
-
-    return reject_schedule_in_db(schedule_id)
-
-
-
-
-
-
 def update_progress_and_reschedule(
     project_id: int,
     task_id: int,
@@ -222,3 +196,67 @@ def update_progress_and_reschedule(
         raise
 
 
+@contextmanager
+def _schedule_transaction():
+    with closing(get_connection()) as connection:
+        connection.execute('BEGIN IMMEDIATE')
+        try:
+            yield connection
+            connection.commit()
+        except Exception:
+            connection.rollback()
+            raise
+
+
+def _owned_project(project_id, user_id, daily_limit=None):
+    project = get_project_for_user(project_id, user_id)
+    if project is None:
+        raise ValueError('Проект не найден или недоступен.')
+    if daily_limit is not None:
+        if not 1 <= daily_limit <= 1440:
+            raise ValueError('Дневной лимит должен быть от 1 до 1440 минут.')
+        project.daily_available_minutes = daily_limit
+    tasks = get_tasks_by_project(project_id)
+    if not tasks:
+        raise ValueError('Сначала необходимо сохранить задачи AI-анализа.')
+    return project, tasks
+
+
+def propose_schedule(project_id: int, user_id: int, daily_limit: int | None = None) -> dict:
+    """Создаёт новый вариант, не меняя активное расписание и настройки проекта."""
+    with _schedule_transaction() as connection:
+        project, tasks = _owned_project(project_id, user_id, daily_limit)
+        schedule = create_schedule(project, tasks)
+        errors = validate_schedule(project, tasks, schedule)
+        if errors:
+            raise ValueError('\n'.join(errors))
+        connection.execute("UPDATE schedules SET status='rejected' WHERE project_id=? AND status='pending'", (project_id,))
+        cursor = connection.execute("INSERT INTO schedules(project_id,status) VALUES (?, 'pending')", (project_id,))
+        schedule.id = cursor.lastrowid
+        connection.executemany('INSERT INTO schedule_items(schedule_id,task_id,scheduled_date,planned_minutes) VALUES (?,?,?,?)', [(schedule.id, item.task_id, item.scheduled_date.isoformat(), item.planned_minutes) for item in schedule.items])
+        return {'project': project.model_dump(mode='json'), 'tasks': [task.model_dump(mode='json') for task in tasks], 'schedule': schedule.model_dump(mode='json'), 'validation_status': 'valid'}
+
+
+def confirm_schedule_for_user(schedule_id: int, user_id: int, daily_limit: int | None = None) -> bool:
+    """Повторно проверяет вариант и атомарно активирует его вместе с проектом."""
+    with _schedule_transaction() as connection:
+        schedule = get_schedule(schedule_id)
+        if schedule is None or schedule.status != 'pending':
+            return False
+        project, tasks = _owned_project(schedule.project_id, user_id, daily_limit)
+        errors = validate_schedule(project, tasks, schedule)
+        if any(item.scheduled_date < date.today() for item in schedule.items):
+            errors.append('Расписание устарело. Создай новый вариант.')
+        if errors:
+            raise ValueError('\n'.join(errors))
+        connection.execute("UPDATE schedules SET status='archived' WHERE project_id=? AND status='active'", (project.id,))
+        connection.execute("UPDATE schedules SET status='active' WHERE id=?", (schedule_id,))
+        status = 'completed' if all(t.status == 'completed' or t.remaining_estimated_minutes == 0 for t in tasks) else 'active'
+        connection.execute('UPDATE projects SET status=?, daily_available_minutes=? WHERE id=? AND user_id=?', (status, project.daily_available_minutes, project.id, user_id))
+        return True
+
+
+def reject_schedule_for_user(schedule_id: int, user_id: int) -> bool:
+    with _schedule_transaction() as connection:
+        cursor = connection.execute("UPDATE schedules SET status='rejected' WHERE id=? AND status='pending' AND project_id IN (SELECT id FROM projects WHERE user_id=?)", (schedule_id, user_id))
+        return cursor.rowcount == 1

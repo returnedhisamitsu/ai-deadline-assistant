@@ -6,7 +6,7 @@ from aiogram.filters import CommandStart, Command, StateFilter
 from aiogram.types import Message, CallbackQuery
 from aiogram.fsm.context import FSMContext
 
-from bot.keyboards import get_main_menu, get_back_menu
+from bot.keyboards import get_main_menu, get_back_menu, get_start_keyboard
 from bot.states import ProjectCreation
 from .utils import get_active_callback_message
 
@@ -40,13 +40,19 @@ HELP_TEXT = (
 
 
 @router.message(CommandStart())
+@router.message(F.text == "🚀 Старт")
 async def start_handler(
     message: Message,
     state: FSMContext
 ) -> None:
-    """Обрабатывает команду /start."""
+    """Обрабатывает команду /start и кнопку запуска."""
 
     await state.clear()
+
+    await message.answer(
+        "🚀 Бот запущен!",
+        reply_markup=get_start_keyboard()
+    )
 
     await message.answer(
         WELCOME_TEXT,

@@ -4,6 +4,8 @@ from aiogram.types import (
     InlineKeyboardButton,
     InlineKeyboardMarkup,
     WebAppInfo,
+    ReplyKeyboardMarkup,
+    KeyboardButton,
 )
 
 from config import get_mini_app_url
@@ -283,4 +285,14 @@ def get_schedule_limit_menu() -> InlineKeyboardMarkup:
                 )
             ]
         ]
+    )
+
+
+def get_start_keyboard() -> ReplyKeyboardMarkup:
+    """Создаёт постоянную кнопку запуска бота."""
+
+    return ReplyKeyboardMarkup(
+        keyboard=[[KeyboardButton(text="🚀 Старт")]],
+        resize_keyboard=True,
+        is_persistent=True,
     )
