@@ -1,8 +1,16 @@
 import sqlite3
 from pathlib import Path
-from datetime import date
+from datetime import date, datetime, timezone
 import json
-from models import Project, Task, Schedule, ScheduleItem
+
+from models import (
+    Project,
+    Task,
+    Schedule,
+    ScheduleItem,
+    Conversation,
+    ConversationMessage,
+)
 
 
 # Получаем путь к папке, в которой находится database.py.
@@ -24,14 +32,13 @@ def get_connection() -> sqlite3.Connection:
 
 
 # --------------------------------------------------------
-# -------------------- Project -----------------------
+# -------------------- Project ---------------------------
 # --------------------------------------------------------
 
 def create_projects_table() -> None:
     """Создаёт таблицу проектов, если её ещё нет."""
 
     connection = get_connection()
-
     cursor = connection.cursor()
 
     cursor.execute(
@@ -52,23 +59,17 @@ def create_projects_table() -> None:
     )
 
     connection.commit()
-
     connection.close()
-
-
-
-
-
-
 
 
 def save_project(project: Project) -> int:
     """Сохраняет проект и возвращает его ID."""
 
     connection = get_connection()
-    cursor = connection.cursor()
 
     try:
+        cursor = connection.cursor()
+
         cursor.execute(
             """
             INSERT INTO projects (
@@ -112,42 +113,35 @@ def get_project(project_id: int) -> Project | None:
     """Находит проект по ID и возвращает Pydantic-модель."""
 
     connection = get_connection()
-
-    # Просим SQLite возвращать строки с названиями столбцов.
     connection.row_factory = sqlite3.Row
 
-    cursor = connection.cursor()
+    try:
+        cursor = connection.cursor()
 
-    cursor.execute(
-        "SELECT * FROM projects WHERE id = ?",
-        (project_id,),
-    )
+        cursor.execute(
+            "SELECT * FROM projects WHERE id = ?",
+            (project_id,),
+        )
 
-    row = cursor.fetchone()
+        row = cursor.fetchone()
 
-    connection.close()
+    finally:
+        connection.close()
 
-    # Если проект не найден, возвращаем None.
     if row is None:
         return None
 
-    # Преобразуем строку SQLite в обычный словарь Python.
     project_data = dict(row)
 
-    # Восстанавливаем дату из строки.
     project_data["deadline"] = date.fromisoformat(
         project_data["deadline"]
     )
 
-    # Восстанавливаем список рабочих дней из JSON.
     project_data["available_weekdays"] = json.loads(
         project_data["available_weekdays"]
     )
 
-    # Создаём и проверяем Pydantic-модель.
     return Project.model_validate(project_data)
-
-
 
 
 def get_project_for_user(
@@ -159,19 +153,22 @@ def get_project_for_user(
     connection = get_connection()
     connection.row_factory = sqlite3.Row
 
-    cursor = connection.cursor()
+    try:
+        cursor = connection.cursor()
 
-    cursor.execute(
-        """
-        SELECT *
-        FROM projects
-        WHERE id = ? AND user_id = ?
-        """,
-        (project_id, user_id),
-    )
+        cursor.execute(
+            """
+            SELECT *
+            FROM projects
+            WHERE id = ? AND user_id = ?
+            """,
+            (project_id, user_id),
+        )
 
-    row = cursor.fetchone()
-    connection.close()
+        row = cursor.fetchone()
+
+    finally:
+        connection.close()
 
     if row is None:
         return None
@@ -189,8 +186,6 @@ def get_project_for_user(
     return Project.model_validate(project_data)
 
 
-
-
 def update_project(
     project: Project,
     user_id: int,
@@ -198,9 +193,10 @@ def update_project(
     """Обновляет проект только для его владельца."""
 
     connection = get_connection()
-    cursor = connection.cursor()
 
     try:
+        cursor = connection.cursor()
+
         cursor.execute(
             """
             UPDATE projects
@@ -244,26 +240,29 @@ def update_project(
         connection.close()
 
 
-
 def get_projects_by_user(user_id: int) -> list[Project]:
     """Возвращает все проекты конкретного пользователя."""
 
     connection = get_connection()
     connection.row_factory = sqlite3.Row
-    cursor = connection.cursor()
 
-    cursor.execute(
-        """
-        SELECT *
-        FROM projects
-        WHERE user_id = ?
-        ORDER BY id
-        """,
-        (user_id,),
-    )
+    try:
+        cursor = connection.cursor()
 
-    rows = cursor.fetchall()
-    connection.close()
+        cursor.execute(
+            """
+            SELECT *
+            FROM projects
+            WHERE user_id = ?
+            ORDER BY id
+            """,
+            (user_id,),
+        )
+
+        rows = cursor.fetchall()
+
+    finally:
+        connection.close()
 
     projects = []
 
@@ -284,19 +283,17 @@ def get_projects_by_user(user_id: int) -> list[Project]:
     return projects
 
 
-
-
-
 def delete_project(
     project_id: int,
     user_id: int,
 ) -> None:
-    """Удаляет проект и связанные данные только для его владельца."""
+    """Удаляет проект и все связанные данные только для его владельца."""
 
     connection = get_connection()
-    cursor = connection.cursor()
 
     try:
+        cursor = connection.cursor()
+
         # Проверяем владельца проекта.
         cursor.execute(
             """
@@ -311,6 +308,28 @@ def delete_project(
             raise ValueError(
                 "Проект не найден или у пользователя нет к нему доступа."
             )
+
+        # Удаляем сообщения из диалогов проекта.
+        cursor.execute(
+            """
+            DELETE FROM conversation_messages
+            WHERE conversation_id IN (
+                SELECT id
+                FROM conversations
+                WHERE project_id = ?
+            )
+            """,
+            (project_id,),
+        )
+
+        # Удаляем диалоги проекта.
+        cursor.execute(
+            """
+            DELETE FROM conversations
+            WHERE project_id = ?
+            """,
+            (project_id,),
+        )
 
         # Удаляем элементы расписаний проекта.
         cursor.execute(
@@ -353,9 +372,7 @@ def delete_project(
         )
 
         if cursor.rowcount == 0:
-            raise ValueError(
-                "Не удалось удалить проект."
-            )
+            raise ValueError("Не удалось удалить проект.")
 
         connection.commit()
 
@@ -367,113 +384,42 @@ def delete_project(
         connection.close()
 
 
-
-
-def delete_task(task_id: int) -> None:
-    """Безопасно удаляет задачу, если она не используется."""
-
-    connection = get_connection()
-    cursor = connection.cursor()
-
-    try:
-        # 1. Проверяем, существует ли задача.
-        cursor.execute(
-            "SELECT project_id FROM tasks WHERE id = ?",
-            (task_id,),
-        )
-        task = cursor.fetchone()
-
-        if task is None:
-            raise ValueError(f"Задача {task_id} не найдена.")
-
-        # 2. Проверяем, используется ли задача в расписаниях.
-        cursor.execute(
-            """
-            SELECT 1
-            FROM schedule_items
-            WHERE task_id = ?
-            LIMIT 1
-            """,
-            (task_id,),
-        )
-
-        if cursor.fetchone() is not None:
-            raise ValueError(
-                f"Нельзя удалить задачу {task_id}: "
-                "она используется в расписании."
-            )
-
-        # 3. Проверяем, зависит ли от задачи другая задача.
-        cursor.execute(
-            "SELECT id, depends_on FROM tasks"
-        )
-
-        all_tasks = cursor.fetchall()
-
-        for other_task_id, dependencies_json in all_tasks:
-            dependencies = json.loads(dependencies_json)
-
-            if task_id in dependencies:
-                raise ValueError(
-                    f"Нельзя удалить задачу {task_id}: "
-                    f"от неё зависит задача {other_task_id}."
-                )
-
-        # 4. Удаляем задачу.
-        cursor.execute(
-            "DELETE FROM tasks WHERE id = ?",
-            (task_id,),
-        )
-
-        connection.commit()
-
-    except Exception:
-        connection.rollback()
-        raise
-
-    finally:
-        connection.close()
-
-
-
-
-
 # --------------------------------------------------------
-# ---------------------- Task -----------------------
+# ---------------------- Task ----------------------------
 # --------------------------------------------------------
-
 
 def create_tasks_table() -> None:
     """Создаёт таблицу задач, если её ещё нет."""
 
     connection = get_connection()
-    cursor = connection.cursor()
 
-    cursor.execute(
-        """
-        CREATE TABLE IF NOT EXISTS tasks (
-            id INTEGER PRIMARY KEY,
-            project_id INTEGER NOT NULL,
-            title TEXT NOT NULL,
-            description TEXT NOT NULL,
-            estimated_minutes INTEGER NOT NULL,
-            remaining_estimated_minutes INTEGER NOT NULL,
-            priority INTEGER NOT NULL,
-            task_order INTEGER NOT NULL,
-            depends_on TEXT NOT NULL,
-            status TEXT NOT NULL,
-            completed_at TEXT,
+    try:
+        cursor = connection.cursor()
 
-            FOREIGN KEY (project_id) REFERENCES projects(id)
+        cursor.execute(
+            """
+            CREATE TABLE IF NOT EXISTS tasks (
+                id INTEGER PRIMARY KEY,
+                project_id INTEGER NOT NULL,
+                title TEXT NOT NULL,
+                description TEXT NOT NULL,
+                estimated_minutes INTEGER NOT NULL,
+                remaining_estimated_minutes INTEGER NOT NULL,
+                priority INTEGER NOT NULL,
+                task_order INTEGER NOT NULL,
+                depends_on TEXT NOT NULL,
+                status TEXT NOT NULL,
+                completed_at TEXT,
+
+                FOREIGN KEY (project_id) REFERENCES projects(id)
+            )
+            """
         )
-        """
-    )
 
-    connection.commit()
-    connection.close()
+        connection.commit()
 
-
-
+    finally:
+        connection.close()
 
 
 def save_task(task: Task) -> int:
@@ -517,13 +463,14 @@ def save_task(task: Task) -> int:
 
         connection.commit()
 
-        # Получаем ID, который самостоятельно назначила SQLite.
         return cursor.lastrowid
+
+    except Exception:
+        connection.rollback()
+        raise
 
     finally:
         connection.close()
-
-
 
 
 def get_task(task_id: int) -> Task | None:
@@ -532,57 +479,58 @@ def get_task(task_id: int) -> Task | None:
     connection = get_connection()
     connection.row_factory = sqlite3.Row
 
-    cursor = connection.cursor()
+    try:
+        cursor = connection.cursor()
 
-    cursor.execute(
-        "SELECT * FROM tasks WHERE id = ?",
-        (task_id,),
-    )
+        cursor.execute(
+            "SELECT * FROM tasks WHERE id = ?",
+            (task_id,),
+        )
 
-    row = cursor.fetchone()
+        row = cursor.fetchone()
 
-    connection.close()
+    finally:
+        connection.close()
 
     if row is None:
         return None
 
     task_data = dict(row)
 
-    # Восстанавливаем название поля order.
     task_data["order"] = task_data.pop("task_order")
-
-    # Преобразуем JSON-строку обратно в список.
     task_data["depends_on"] = json.loads(task_data["depends_on"])
 
-    # Преобразуем строку с датой обратно в date.
     if task_data["completed_at"] is not None:
-        task_data["completed_at"] = date.fromisoformat(task_data["completed_at"])
+        task_data["completed_at"] = date.fromisoformat(
+            task_data["completed_at"]
+        )
 
     return Task.model_validate(task_data)
 
 
-# Получение всех задач проекта
 def get_tasks_by_project(project_id: int) -> list[Task]:
     """Возвращает все задачи указанного проекта."""
 
     connection = get_connection()
     connection.row_factory = sqlite3.Row
 
-    cursor = connection.cursor()
+    try:
+        cursor = connection.cursor()
 
-    cursor.execute(
-        """
-        SELECT *
-        FROM tasks
-        WHERE project_id = ?
-        ORDER BY task_order
-        """,
-        (project_id,),
-    )
+        cursor.execute(
+            """
+            SELECT *
+            FROM tasks
+            WHERE project_id = ?
+            ORDER BY task_order
+            """,
+            (project_id,),
+        )
 
-    rows = cursor.fetchall()
+        rows = cursor.fetchall()
 
-    connection.close()
+    finally:
+        connection.close()
 
     tasks = []
 
@@ -590,20 +538,17 @@ def get_tasks_by_project(project_id: int) -> list[Task]:
         task_data = dict(row)
 
         task_data["order"] = task_data.pop("task_order")
-
         task_data["depends_on"] = json.loads(task_data["depends_on"])
 
         if task_data["completed_at"] is not None:
-            task_data["completed_at"] = date.fromisoformat(task_data["completed_at"])
+            task_data["completed_at"] = date.fromisoformat(
+                task_data["completed_at"]
+            )
 
         task = Task.model_validate(task_data)
-
         tasks.append(task)
 
     return tasks
-
-
-
 
 
 def save_tasks_atomically(
@@ -704,86 +649,208 @@ def save_tasks_atomically(
         connection.close()
 
 
+def update_task(task: Task) -> None:
+    """Обновляет существующую задачу в базе данных."""
+
+    connection = get_connection()
+
+    try:
+        cursor = connection.cursor()
+
+        cursor.execute(
+            """
+            UPDATE tasks
+            SET
+                project_id = ?,
+                title = ?,
+                description = ?,
+                estimated_minutes = ?,
+                remaining_estimated_minutes = ?,
+                priority = ?,
+                task_order = ?,
+                depends_on = ?,
+                status = ?,
+                completed_at = ?
+            WHERE id = ?
+            """,
+            (
+                task.project_id,
+                task.title,
+                task.description,
+                task.estimated_minutes,
+                task.remaining_estimated_minutes,
+                task.priority,
+                task.order,
+                json.dumps(task.depends_on),
+                task.status,
+                task.completed_at.isoformat() if task.completed_at else None,
+                task.id,
+            ),
+        )
+
+        connection.commit()
+
+    except Exception:
+        connection.rollback()
+        raise
+
+    finally:
+        connection.close()
 
 
+def delete_task(task_id: int) -> None:
+    """Безопасно удаляет задачу, если она не используется."""
 
-# ----------------------------------------------------------
+    connection = get_connection()
+
+    try:
+        cursor = connection.cursor()
+
+        # 1. Проверяем, существует ли задача.
+        cursor.execute(
+            "SELECT project_id FROM tasks WHERE id = ?",
+            (task_id,),
+        )
+
+        task = cursor.fetchone()
+
+        if task is None:
+            raise ValueError(f"Задача {task_id} не найдена.")
+
+        # 2. Проверяем, используется ли задача в расписаниях.
+        cursor.execute(
+            """
+            SELECT 1
+            FROM schedule_items
+            WHERE task_id = ?
+            LIMIT 1
+            """,
+            (task_id,),
+        )
+
+        if cursor.fetchone() is not None:
+            raise ValueError(
+                f"Нельзя удалить задачу {task_id}: "
+                "она используется в расписании."
+            )
+
+        # 3. Проверяем, зависит ли от задачи другая задача.
+        cursor.execute(
+            "SELECT id, depends_on FROM tasks"
+        )
+
+        all_tasks = cursor.fetchall()
+
+        for other_task_id, dependencies_json in all_tasks:
+            dependencies = json.loads(dependencies_json)
+
+            if task_id in dependencies:
+                raise ValueError(
+                    f"Нельзя удалить задачу {task_id}: "
+                    f"от неё зависит задача {other_task_id}."
+                )
+
+        # 4. Удаляем задачу.
+        cursor.execute(
+            "DELETE FROM tasks WHERE id = ?",
+            (task_id,),
+        )
+
+        connection.commit()
+
+    except Exception:
+        connection.rollback()
+        raise
+
+    finally:
+        connection.close()
+
+
+# --------------------------------------------------------
 # ---------------------- Schedules -----------------------
-# ----------------------------------------------------------
+# --------------------------------------------------------
 
 def create_schedules_table() -> None:
     """Создаёт таблицу расписаний."""
 
     connection = get_connection()
-    cursor = connection.cursor()
 
-    cursor.execute(
-        """
-        CREATE TABLE IF NOT EXISTS schedules (
-            id INTEGER PRIMARY KEY,
-            project_id INTEGER NOT NULL,
+    try:
+        cursor = connection.cursor()
 
-            FOREIGN KEY (project_id) REFERENCES projects(id)
+        cursor.execute(
+            """
+            CREATE TABLE IF NOT EXISTS schedules (
+                id INTEGER PRIMARY KEY,
+                project_id INTEGER NOT NULL,
+
+                FOREIGN KEY (project_id) REFERENCES projects(id)
+            )
+            """
         )
-        """
-    )
 
-    connection.commit()
-    connection.close()
+        connection.commit()
 
+    finally:
+        connection.close()
 
 
 def add_schedule_status_column() -> None:
     """Добавляет столбец status в таблицу schedules."""
 
     connection = get_connection()
-    cursor = connection.cursor()
 
-    cursor.execute("PRAGMA table_info(schedules)")
-    columns = [row[1] for row in cursor.fetchall()]
+    try:
+        cursor = connection.cursor()
 
-    if "status" not in columns:
-        cursor.execute(
-            """
-            ALTER TABLE schedules
-            ADD COLUMN status TEXT NOT NULL DEFAULT 'active'
-            """
-        )
+        cursor.execute("PRAGMA table_info(schedules)")
+        columns = [row[1] for row in cursor.fetchall()]
 
-        connection.commit()
+        if "status" not in columns:
+            cursor.execute(
+                """
+                ALTER TABLE schedules
+                ADD COLUMN status TEXT NOT NULL DEFAULT 'active'
+                """
+            )
 
-    connection.close()
+            connection.commit()
 
+    finally:
+        connection.close()
 
 
 def create_active_schedule_index() -> None:
     """Гарантирует одно активное расписание на проект."""
 
     connection = get_connection()
-    cursor = connection.cursor()
 
-    cursor.execute(
-        """
-        CREATE UNIQUE INDEX IF NOT EXISTS
-        idx_one_active_schedule_per_project
-        ON schedules(project_id)
-        WHERE status = 'active'
-        """
-    )
+    try:
+        cursor = connection.cursor()
 
-    connection.commit()
-    connection.close()
+        cursor.execute(
+            """
+            CREATE UNIQUE INDEX IF NOT EXISTS
+            idx_one_active_schedule_per_project
+            ON schedules(project_id)
+            WHERE status = 'active'
+            """
+        )
 
+        connection.commit()
 
+    finally:
+        connection.close()
 
 
 def save_schedule(schedule: Schedule) -> None:
     """Сохраняет расписание и его записи в базе данных."""
 
     connection = get_connection()
-    cursor = connection.cursor()
 
     try:
+        cursor = connection.cursor()
+
         # Архивируем другие активные расписания этого проекта.
         if schedule.status == "active":
             cursor.execute(
@@ -839,61 +906,14 @@ def save_schedule(schedule: Schedule) -> None:
                 ),
             )
 
-        # Подтверждаем все изменения.
         connection.commit()
 
     except Exception:
-        # Если произошла ошибка, отменяем все изменения.
         connection.rollback()
         raise
 
     finally:
-        # Закрываем подключение в любом случае.
         connection.close()
-
-
-
-
-def update_task(task: Task) -> None:
-    """Обновляет существующую задачу в базе данных."""
-
-    connection = get_connection()
-    cursor = connection.cursor()
-
-    cursor.execute(
-        """
-        UPDATE tasks
-        SET
-            project_id = ?,
-            title = ?,
-            description = ?,
-            estimated_minutes = ?,
-            remaining_estimated_minutes = ?,
-            priority = ?,
-            task_order = ?,
-            depends_on = ?,
-            status = ?,
-            completed_at = ?
-        WHERE id = ?
-        """,
-        (
-            task.project_id,
-            task.title,
-            task.description,
-            task.estimated_minutes,
-            task.remaining_estimated_minutes,
-            task.priority,
-            task.order,
-            json.dumps(task.depends_on),
-            task.status,
-            task.completed_at.isoformat() if task.completed_at else None,
-            task.id,
-        ),
-    )
-
-    connection.commit()
-    connection.close()
-
 
 
 def get_schedule(schedule_id: int) -> Schedule | None:
@@ -902,53 +922,50 @@ def get_schedule(schedule_id: int) -> Schedule | None:
     connection = get_connection()
     connection.row_factory = sqlite3.Row
 
-    cursor = connection.cursor()
+    try:
+        cursor = connection.cursor()
 
-    # Получаем основную информацию о расписании.
-    cursor.execute(
-        "SELECT * FROM schedules WHERE id = ?",
-        (schedule_id,),
-    )
+        cursor.execute(
+            "SELECT * FROM schedules WHERE id = ?",
+            (schedule_id,),
+        )
 
-    schedule_row = cursor.fetchone()
+        schedule_row = cursor.fetchone()
 
-    if schedule_row is None:
+        if schedule_row is None:
+            return None
+
+        cursor.execute(
+            """
+            SELECT task_id, scheduled_date, planned_minutes
+            FROM schedule_items
+            WHERE schedule_id = ?
+            ORDER BY scheduled_date
+            """,
+            (schedule_id,),
+        )
+
+        item_rows = cursor.fetchall()
+
+    finally:
         connection.close()
-        return None
 
-    # Получаем все записи расписания.
-    cursor.execute(
-        """
-        SELECT task_id, scheduled_date, planned_minutes
-        FROM schedule_items
-        WHERE schedule_id = ?
-        ORDER BY scheduled_date
-        """,
-        (schedule_id,),
-    )
-
-    item_rows = cursor.fetchall()
-
-    connection.close()
-
-    # Восстанавливаем записи ScheduleItem.
     items = []
 
     for row in item_rows:
         item_data = dict(row)
 
-        item_data["scheduled_date"] = date.fromisoformat(item_data["scheduled_date"])
+        item_data["scheduled_date"] = date.fromisoformat(
+            item_data["scheduled_date"]
+        )
 
         item = ScheduleItem.model_validate(item_data)
-
         items.append(item)
 
-    # Восстанавливаем Schedule.
     schedule_data = dict(schedule_row)
     schedule_data["items"] = items
 
     return Schedule.model_validate(schedule_data)
-
 
 
 def get_schedules_by_project(project_id: int) -> list[Schedule]:
@@ -957,21 +974,23 @@ def get_schedules_by_project(project_id: int) -> list[Schedule]:
     connection = get_connection()
     connection.row_factory = sqlite3.Row
 
-    cursor = connection.cursor()
+    try:
+        cursor = connection.cursor()
 
-    cursor.execute(
-        """
-        SELECT id
-        FROM schedules
-        WHERE project_id = ?
-        ORDER BY id
-        """,
-        (project_id,),
-    )
+        cursor.execute(
+            """
+            SELECT id
+            FROM schedules
+            WHERE project_id = ?
+            ORDER BY id
+            """,
+            (project_id,),
+        )
 
-    rows = cursor.fetchall()
+        rows = cursor.fetchall()
 
-    connection.close()
+    finally:
+        connection.close()
 
     schedules = []
 
@@ -984,15 +1003,14 @@ def get_schedules_by_project(project_id: int) -> list[Schedule]:
     return schedules
 
 
-
-
 def get_next_schedule_id() -> int:
     """Возвращает следующий свободный ID расписания."""
 
     connection = get_connection()
-    cursor = connection.cursor()
 
     try:
+        cursor = connection.cursor()
+
         cursor.execute(
             """
             SELECT COALESCE(MAX(id), 0) + 1
@@ -1009,28 +1027,28 @@ def get_next_schedule_id() -> int:
         connection.close()
 
 
-
-
 def get_active_schedule(project_id: int) -> Schedule | None:
     """Возвращает активное расписание указанного проекта."""
 
     connection = get_connection()
     connection.row_factory = sqlite3.Row
 
-    cursor = connection.cursor()
+    try:
+        cursor = connection.cursor()
 
-    cursor.execute(
-        """
-        SELECT id
-        FROM schedules
-        WHERE project_id = ? AND status = 'active'
-        """,
-        (project_id,),
-    )
+        cursor.execute(
+            """
+            SELECT id
+            FROM schedules
+            WHERE project_id = ? AND status = 'active'
+            """,
+            (project_id,),
+        )
 
-    row = cursor.fetchone()
+        row = cursor.fetchone()
 
-    connection.close()
+    finally:
+        connection.close()
 
     if row is None:
         return None
@@ -1038,16 +1056,14 @@ def get_active_schedule(project_id: int) -> Schedule | None:
     return get_schedule(row["id"])
 
 
-
-
-
 def archive_active_schedule(project_id: int) -> bool:
     """Архивирует активное расписание проекта."""
 
     connection = get_connection()
-    cursor = connection.cursor()
 
     try:
+        cursor = connection.cursor()
+
         cursor.execute(
             """
             UPDATE schedules
@@ -1058,7 +1074,6 @@ def archive_active_schedule(project_id: int) -> bool:
         )
 
         archived = cursor.rowcount > 0
-
         connection.commit()
 
         return archived
@@ -1071,16 +1086,14 @@ def archive_active_schedule(project_id: int) -> bool:
         connection.close()
 
 
-
-
-
 def activate_schedule(schedule_id: int) -> bool:
     """Активирует выбранное расписание проекта."""
 
     connection = get_connection()
-    cursor = connection.cursor()
 
     try:
+        cursor = connection.cursor()
+
         cursor.execute(
             """
             SELECT project_id
@@ -1097,7 +1110,6 @@ def activate_schedule(schedule_id: int) -> bool:
 
         project_id = row[0]
 
-        # Архивируем текущее активное расписание проекта.
         cursor.execute(
             """
             UPDATE schedules
@@ -1107,7 +1119,6 @@ def activate_schedule(schedule_id: int) -> bool:
             (project_id,),
         )
 
-        # Активируем выбранное расписание.
         cursor.execute(
             """
             UPDATE schedules
@@ -1129,17 +1140,14 @@ def activate_schedule(schedule_id: int) -> bool:
         connection.close()
 
 
-
-
-
 def confirm_schedule(schedule_id: int) -> bool:
     """Подтверждает ожидающее расписание и делает его активным."""
 
     connection = get_connection()
-    cursor = connection.cursor()
 
     try:
-        # Ищем расписание и проверяем его статус.
+        cursor = connection.cursor()
+
         cursor.execute(
             """
             SELECT project_id
@@ -1156,7 +1164,6 @@ def confirm_schedule(schedule_id: int) -> bool:
 
         project_id = row[0]
 
-        # Архивируем текущее активное расписание проекта.
         cursor.execute(
             """
             UPDATE schedules
@@ -1166,7 +1173,6 @@ def confirm_schedule(schedule_id: int) -> bool:
             (project_id,),
         )
 
-        # Подтверждаем выбранное расписание.
         cursor.execute(
             """
             UPDATE schedules
@@ -1188,17 +1194,14 @@ def confirm_schedule(schedule_id: int) -> bool:
         connection.close()
 
 
-
-
-
-
 def reject_schedule(schedule_id: int) -> bool:
     """Отклоняет ожидающее подтверждения расписание."""
 
     connection = get_connection()
-    cursor = connection.cursor()
 
     try:
+        cursor = connection.cursor()
+
         cursor.execute(
             """
             UPDATE schedules
@@ -1220,39 +1223,407 @@ def reject_schedule(schedule_id: int) -> bool:
         connection.close()
 
 
-
-
-
-
-# ----------------------------------------------------------
-# ------------------- Schedule_items --------------------
-# ----------------------------------------------------------
+# --------------------------------------------------------
+# ------------------- Schedule_items ---------------------
+# --------------------------------------------------------
 
 def create_schedule_items_table() -> None:
     """Создаёт таблицу записей расписания."""
 
     connection = get_connection()
-    cursor = connection.cursor()
 
-    cursor.execute(
-        """
-        CREATE TABLE IF NOT EXISTS schedule_items (
-            id INTEGER PRIMARY KEY,
-            schedule_id INTEGER NOT NULL,
-            task_id INTEGER NOT NULL,
-            scheduled_date TEXT NOT NULL,
-            planned_minutes INTEGER NOT NULL,
+    try:
+        cursor = connection.cursor()
 
-            FOREIGN KEY (schedule_id) REFERENCES schedules(id),
-            FOREIGN KEY (task_id) REFERENCES tasks(id)
+        cursor.execute(
+            """
+            CREATE TABLE IF NOT EXISTS schedule_items (
+                id INTEGER PRIMARY KEY,
+                schedule_id INTEGER NOT NULL,
+                task_id INTEGER NOT NULL,
+                scheduled_date TEXT NOT NULL,
+                planned_minutes INTEGER NOT NULL,
+
+                FOREIGN KEY (schedule_id) REFERENCES schedules(id),
+                FOREIGN KEY (task_id) REFERENCES tasks(id)
+            )
+            """
         )
-        """
+
+        connection.commit()
+
+    finally:
+        connection.close()
+
+
+# --------------------------------------------------------
+# -------------------- Conversations ---------------------
+# --------------------------------------------------------
+
+def create_conversations_table() -> None:
+    """Создаёт таблицу диалогов пользователей."""
+
+    connection = get_connection()
+
+    try:
+        cursor = connection.cursor()
+
+        cursor.execute(
+            """
+            CREATE TABLE IF NOT EXISTS conversations (
+                id INTEGER PRIMARY KEY,
+                project_id INTEGER NOT NULL,
+                user_id INTEGER NOT NULL,
+                status TEXT NOT NULL DEFAULT 'collecting',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+
+                FOREIGN KEY (project_id) REFERENCES projects(id)
+            )
+            """
+        )
+
+        connection.commit()
+
+    finally:
+        connection.close()
+
+
+def create_conversation_messages_table() -> None:
+    """Создаёт таблицу сообщений внутри диалогов."""
+
+    connection = get_connection()
+
+    try:
+        cursor = connection.cursor()
+
+        cursor.execute(
+            """
+            CREATE TABLE IF NOT EXISTS conversation_messages (
+                id INTEGER PRIMARY KEY,
+                conversation_id INTEGER NOT NULL,
+                role TEXT NOT NULL CHECK(role IN ('user', 'assistant')),
+                content TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+
+                FOREIGN KEY (conversation_id)
+                    REFERENCES conversations(id)
+            )
+            """
+        )
+
+        connection.commit()
+
+    finally:
+        connection.close()
+
+
+def create_conversation(
+    project_id: int,
+    user_id: int,
+) -> int:
+    """Создаёт диалог для проекта, принадлежащего пользователю."""
+
+    connection = get_connection()
+
+    try:
+        cursor = connection.cursor()
+
+        # Проверяем, существует ли проект и принадлежит ли он пользователю.
+        cursor.execute(
+            """
+            SELECT id
+            FROM projects
+            WHERE id = ? AND user_id = ?
+            """,
+            (project_id, user_id),
+        )
+
+        if cursor.fetchone() is None:
+            raise ValueError(
+                "Проект не найден или у пользователя нет к нему доступа."
+            )
+
+        current_time = datetime.now(timezone.utc).isoformat()
+
+        cursor.execute(
+            """
+            INSERT INTO conversations (
+                project_id,
+                user_id,
+                status,
+                created_at,
+                updated_at
+            )
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (
+                project_id,
+                user_id,
+                "collecting",
+                current_time,
+                current_time,
+            ),
+        )
+
+        conversation_id = cursor.lastrowid
+
+        connection.commit()
+
+        return conversation_id
+
+    except Exception:
+        connection.rollback()
+        raise
+
+    finally:
+        connection.close()
+
+
+def get_conversation(
+    conversation_id: int,
+    user_id: int,
+) -> Conversation | None:
+    """Получает диалог, если он принадлежит указанному пользователю."""
+
+    connection = get_connection()
+    connection.row_factory = sqlite3.Row
+
+    try:
+        cursor = connection.cursor()
+
+        cursor.execute(
+            """
+            SELECT *
+            FROM conversations
+            WHERE id = ? AND user_id = ?
+            """,
+            (conversation_id, user_id),
+        )
+
+        row = cursor.fetchone()
+
+    finally:
+        connection.close()
+
+    if row is None:
+        return None
+
+    conversation_data = dict(row)
+
+    conversation_data["created_at"] = datetime.fromisoformat(
+        conversation_data["created_at"]
     )
 
-    connection.commit()
-    connection.close()
+    conversation_data["updated_at"] = datetime.fromisoformat(
+        conversation_data["updated_at"]
+    )
+
+    return Conversation.model_validate(conversation_data)
 
 
+def save_conversation_message(
+    conversation_id: int,
+    user_id: int,
+    role: str,
+    content: str,
+) -> int:
+    """Сохраняет сообщение в диалоге и обновляет время его изменения."""
+
+    if role not in ("user", "assistant"):
+        raise ValueError(
+            "Роль сообщения должна быть 'user' или 'assistant'."
+        )
+
+    if not content or not content.strip():
+        raise ValueError("Текст сообщения не должен быть пустым.")
+
+    connection = get_connection()
+
+    try:
+        cursor = connection.cursor()
+
+        # Проверяем, принадлежит ли диалог пользователю.
+        cursor.execute(
+            """
+            SELECT id
+            FROM conversations
+            WHERE id = ? AND user_id = ?
+            """,
+            (conversation_id, user_id),
+        )
+
+        if cursor.fetchone() is None:
+            raise ValueError(
+                "Диалог не найден или у пользователя нет к нему доступа."
+            )
+
+        current_time = datetime.now(timezone.utc).isoformat()
+
+        # Сохраняем сообщение.
+        cursor.execute(
+            """
+            INSERT INTO conversation_messages (
+                conversation_id,
+                role,
+                content,
+                created_at
+            )
+            VALUES (?, ?, ?, ?)
+            """,
+            (
+                conversation_id,
+                role,
+                content.strip(),
+                current_time,
+            ),
+        )
+
+        message_id = cursor.lastrowid
+
+        # Обновляем время последнего изменения диалога.
+        cursor.execute(
+            """
+            UPDATE conversations
+            SET updated_at = ?
+            WHERE id = ? AND user_id = ?
+            """,
+            (
+                current_time,
+                conversation_id,
+                user_id,
+            ),
+        )
+
+        connection.commit()
+
+        return message_id
+
+    except Exception:
+        connection.rollback()
+        raise
+
+    finally:
+        connection.close()
+
+
+def get_conversation_messages(
+    conversation_id: int,
+    user_id: int,
+) -> list[ConversationMessage]:
+    """Возвращает историю сообщений принадлежащего пользователю диалога."""
+
+    connection = get_connection()
+    connection.row_factory = sqlite3.Row
+
+    try:
+        cursor = connection.cursor()
+
+        # Сначала проверяем владельца диалога.
+        cursor.execute(
+            """
+            SELECT id
+            FROM conversations
+            WHERE id = ? AND user_id = ?
+            """,
+            (conversation_id, user_id),
+        )
+
+        if cursor.fetchone() is None:
+            raise ValueError(
+                "Диалог не найден или у пользователя нет к нему доступа."
+            )
+
+        # Получаем сообщения в порядке их создания.
+        cursor.execute(
+            """
+            SELECT *
+            FROM conversation_messages
+            WHERE conversation_id = ?
+            ORDER BY id
+            """,
+            (conversation_id,),
+        )
+
+        rows = cursor.fetchall()
+
+    finally:
+        connection.close()
+
+    messages = []
+
+    for row in rows:
+        message_data = dict(row)
+
+        message_data["created_at"] = datetime.fromisoformat(
+            message_data["created_at"]
+        )
+
+        message = ConversationMessage.model_validate(message_data)
+        messages.append(message)
+
+    return messages
+
+
+def update_conversation_status(
+    conversation_id: int,
+    user_id: int,
+    status: str,
+) -> bool:
+    """Изменяет статус диалога только для его владельца."""
+
+    allowed_statuses = {
+        "collecting",
+        "ready_for_confirmation",
+        "confirmed",
+        "cancelled",
+    }
+
+    if status not in allowed_statuses:
+        raise ValueError(
+            "Недопустимый статус диалога."
+        )
+
+    connection = get_connection()
+
+    try:
+        cursor = connection.cursor()
+
+        current_time = datetime.now(timezone.utc).isoformat()
+
+        cursor.execute(
+            """
+            UPDATE conversations
+            SET
+                status = ?,
+                updated_at = ?
+            WHERE id = ? AND user_id = ?
+            """,
+            (
+                status,
+                current_time,
+                conversation_id,
+                user_id,
+            ),
+        )
+
+        updated = cursor.rowcount > 0
+
+        connection.commit()
+
+        return updated
+
+    except Exception:
+        connection.rollback()
+        raise
+
+    finally:
+        connection.close()
+
+
+# --------------------------------------------------------
+# ------------------ Initialization -----------------------
+# --------------------------------------------------------
 
 def init_database() -> None:
     """Создаёт и подготавливает базу данных."""
@@ -1267,4 +1638,6 @@ def init_database() -> None:
 
     create_active_schedule_index()
 
-
+    # Создаём таблицы для хранения диалогов.
+    create_conversations_table()
+    create_conversation_messages_table()

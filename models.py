@@ -1,4 +1,3 @@
-
 from datetime import date, datetime, timezone
 from typing import Literal
 
@@ -22,20 +21,22 @@ class Project(BaseModel):
 
     status: Literal["draft", "active", "completed"] = "draft"
 
-
     @field_validator("available_weekdays")
     @classmethod
-    def validate_available_weekdays(cls, weekdays: list[int]) -> list[int]:
+    def validate_available_weekdays(
+        cls,
+        weekdays: list[int],
+    ) -> list[int]:
         for day in weekdays:
             if day < 1 or day > 7:
-                raise ValueError("День недели должен быть числом от 1 до 7")
+                raise ValueError(
+                    "День недели должен быть числом от 1 до 7"
+                )
 
         if len(weekdays) != len(set(weekdays)):
             raise ValueError("Дни недели не должны повторяться")
 
         return weekdays
-
-
 
 
 class Task(BaseModel):
@@ -58,16 +59,19 @@ class Task(BaseModel):
 
     @field_validator("depends_on")
     @classmethod
-    def validate_dependencies(cls, dependencies: list[int]) -> list[int]:
+    def validate_dependencies(
+        cls,
+        dependencies: list[int],
+    ) -> list[int]:
         if any(dependency <= 0 for dependency in dependencies):
-            raise ValueError("ID зависимых задач должны быть положительными")
+            raise ValueError(
+                "ID зависимых задач должны быть положительными"
+            )
 
         if len(dependencies) != len(set(dependencies)):
             raise ValueError("Зависимости не должны повторяться")
 
         return dependencies
-
-
 
 
 class ScheduleItem(BaseModel):
@@ -77,16 +81,18 @@ class ScheduleItem(BaseModel):
     planned_minutes: int = Field(gt=0)
 
 
-
 class Schedule(BaseModel):
     id: int
     project_id: int
 
-    status: Literal["pending", "active", "archived", "rejected"] = "pending"
+    status: Literal[
+        "pending",
+        "active",
+        "archived",
+        "rejected",
+    ] = "pending"
 
     items: list[ScheduleItem] = Field(default_factory=list)
-
-
 
 
 class Conversation(BaseModel):
@@ -124,4 +130,3 @@ class ConversationMessage(BaseModel):
     created_at: datetime = Field(
         default_factory=lambda: datetime.now(timezone.utc)
     )
-
