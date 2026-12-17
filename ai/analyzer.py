@@ -1,5 +1,4 @@
-"""Сбор недостающей информации и анализ задания через AI API."""
-import json
+"""Сбор недостающей информации и анализ задания через AI API."""import json
 from typing import Any
 from groq import Groq
 from ai.schemas import ANALYSIS_SCHEMA, CONVERSATION_SCHEMA

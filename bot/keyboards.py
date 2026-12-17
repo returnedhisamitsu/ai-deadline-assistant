@@ -90,7 +90,7 @@ def get_cancel_menu() -> InlineKeyboardMarkup:
             [
                 InlineKeyboardButton(
                     text="❌ Отменить",
-                    callback_data="menu:main"
+                    callback_data="draft:cancel"
                 )
             ]
         ]
@@ -111,7 +111,7 @@ def get_question_menu(field: str) -> InlineKeyboardMarkup:
             [
                 InlineKeyboardButton(
                     text="❌ Отменить",
-                    callback_data="menu:main"
+                    callback_data="draft:cancel"
                 )
             ]
         ]
@@ -138,7 +138,7 @@ def get_confirmation_menu() -> InlineKeyboardMarkup:
             [
                 InlineKeyboardButton(
                     text="❌ Отменить",
-                    callback_data="menu:main"
+                    callback_data="draft:cancel"
                 )
             ]
         ]
@@ -188,7 +188,7 @@ def get_edit_input_menu() -> InlineKeyboardMarkup:
             [
                 InlineKeyboardButton(
                     text="❌ Отменить проект",
-                    callback_data="menu:main"
+                    callback_data="draft:cancel"
                 )
             ]
         ]

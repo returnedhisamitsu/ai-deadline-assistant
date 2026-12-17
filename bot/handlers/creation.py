@@ -1,11 +1,9 @@
 """Создание проекта, уточняющий диалог и подтверждение данных."""
 
-import logging
 from uuid import uuid4
 
 from aiogram.filters import Command
 from aiogram.fsm.state import State, StatesGroup
-from groq import GroqError
 from aiogram import Router, F
 from aiogram.types import Message, CallbackQuery
 from aiogram.fsm.context import FSMContext
@@ -19,7 +17,7 @@ from bot.keyboards import (
     get_edit_input_menu,
 )
 from bot.states import ProjectCreation
-from services.conversation_service import collect_info, update_draft
+from services import conversation_service as dialog
 
 from .analysis import show_analysis
 from .utils import (
@@ -29,9 +27,6 @@ from .utils import (
 
 
 router = Router(name="creation")
-
-
-logger = logging.getLogger(__name__)
 
 
 class Survey(StatesGroup):
@@ -112,80 +107,50 @@ async def show_confirmation(
     )
 
 
-async def show_dialog_step(
-    message: Message,
-    state: FSMContext
-) -> None:
-    """Получает ответ сервиса и отображает нужный экран."""
-
+async def show_dialog_step(message: Message, state: FSMContext, text: str | None = None) -> None:
+    """Передаёт ввод сервису и показывает ответ в текущем диалоге."""
     data = await state.get_data()
-
-    project_draft = data["project_draft"]
-    history = data["conversation_history"]
-
+    previous = await state.get_state()
+    if previous == Survey.pending.state:
+        await wait_for_survey(message)
+        return
     request_id = uuid4().hex
     await state.set_state(Survey.pending)
     await state.update_data(survey_request=request_id)
     try:
-        result = await collect_info(project_draft, history)
-    except (GroqError, ValueError, RuntimeError) as error:
-        logger.warning("Ошибка опроса AI (%s)", type(error).__name__)
+        result = await dialog.process_user_message(state.key.user_id, data["draft_id"], text)
+    except dialog.ConversationError as error:
         if (await state.get_data()).get("survey_request") == request_id:
-            await state.set_state(Survey.failed)
-            await message.answer(
-                "Не удалось получить ответ AI. Введи /retry для повтора "
-                "или /cancel для отмены."
-            )
+            if isinstance(error, (dialog.StorageError, dialog.DraftNotFound, dialog.AIConfigurationError)):
+                await state.clear()
+            elif isinstance(error, dialog.RetryNeeded):
+                await state.set_state(Survey.failed)
+            else:
+                await state.set_state(previous)
+            await message.answer(str(error))
         return
 
-    # Пользователь мог отменить опрос во время запроса.
-    if (await state.get_data()).get("survey_request") != request_id:
-        return
+    if (await state.get_data()).get("survey_request") == request_id:
+        await display_step(message, state, result)
 
-    collected_data = result["collected_data"]
 
-    await state.update_data(
-        project_draft=collected_data
-    )
-
+async def display_step(message: Message, state: FSMContext, result: dict) -> None:
     if result["status"] == "need_info":
-        question = result["message"]
-        field = result["field"]
-
-        history = history + [
-            {
-                "role": "assistant",
-                "content": question,
-            }
-        ]
-
-        await state.update_data(
-            conversation_history=history,
-            question_field=field
-        )
-
-        await state.set_state(
-            ProjectCreation.waiting_for_answer
-        )
-
-        await send_prompt(
-            message,
-            state,
-            f"❓ {question}",
-            get_question_menu(field)
-        )
-
+        await show_question(message, state, result["message"], result["field"])
     elif result["status"] == "ready_for_confirmation":
-        await show_confirmation(
-            message,
-            state
-        )
-
+        await state.update_data(project_draft=result["collected_data"])
+        await show_confirmation(message, state)
+    elif result["status"] == "description":
+        await ask_description(message, state)
     else:
-        await message.answer(
-            "Не удалось продолжить опрос. "
-            "Используй /cancel для отмены."
-        )
+        await state.set_state(Survey.failed)
+        await message.answer("Ответ сохранён. Введи /retry, чтобы продолжить опрос.")
+
+
+async def show_question(message: Message, state: FSMContext, question: str, field: str) -> None:
+    await state.update_data(question_field=field)
+    await state.set_state(ProjectCreation.waiting_for_answer)
+    await send_prompt(message, state, f"❓ {question}", get_question_menu(field))
 
 
 @router.message(Survey.failed, Command("retry"))
@@ -196,32 +161,6 @@ async def retry_survey(message: Message, state: FSMContext) -> None:
 @router.message(Survey.pending)
 async def wait_for_survey(message: Message) -> None:
     await message.answer("Ещё жду ответ AI. Для отмены введи /cancel.")
-
-
-async def process_question_answer(
-    message: Message,
-    state: FSMContext,
-    answer: str
-) -> None:
-    """Добавляет ответ в историю и продолжает диалог."""
-
-    data = await state.get_data()
-
-    history = data["conversation_history"] + [
-        {
-            "role": "user",
-            "content": answer,
-        }
-    ]
-
-    await state.update_data(
-        conversation_history=history
-    )
-
-    await show_dialog_step(
-        message,
-        state
-    )
 
 
 @router.callback_query(F.data == "project:create")
@@ -245,7 +184,17 @@ async def create_project_handler(
         return
 
     await callback.answer()
-    await state.clear()
+    try:
+        result = await dialog.open_dialog(state.key.user_id)
+    except dialog.ConversationError as error:
+        await callback.message.answer(str(error))
+        return
+
+    await state.set_data({"draft_id": result["draft_id"], "confirmed": False})
+    if result["status"] != "title":
+        await callback.message.edit_text("Продолжаем сохранённый проект. Для удаления введи /cancel.")
+        await display_step(callback.message, state, result)
+        return
 
     await state.set_state(
         ProjectCreation.waiting_for_title
@@ -289,7 +238,16 @@ async def project_title_handler(
         )
         return
 
-    await state.update_data(title=title)
+    data = await state.get_data()
+    try:
+        await dialog.set_title(state.key.user_id, data["draft_id"], title)
+    except dialog.ConversationError as error:
+        await message.answer(str(error))
+        return
+    await ask_description(message, state)
+
+
+async def ask_description(message: Message, state: FSMContext) -> None:
 
     await state.set_state(
         ProjectCreation.waiting_for_description
@@ -331,31 +289,7 @@ async def project_description_handler(
         )
         return
 
-    data = await state.get_data()
-
-    project_draft = {
-        "title": data["title"],
-        "description": description,
-    }
-
-    conversation_history = [
-        {
-            "role": "user",
-            "content": description,
-        }
-    ]
-
-    await state.update_data(
-        project_draft=project_draft,
-        conversation_history=conversation_history,
-        draft_edits=[],
-        confirmed=False
-    )
-
-    await show_dialog_step(
-        message,
-        state
-    )
+    await show_dialog_step(message, state, description)
 
 
 @router.message(
@@ -384,7 +318,7 @@ async def question_answer_handler(
         )
         return
 
-    await process_question_answer(
+    await show_dialog_step(
         message,
         state,
         answer
@@ -426,7 +360,7 @@ async def unknown_answer_handler(
         reply_markup=None
     )
 
-    await process_question_answer(
+    await show_dialog_step(
         message,
         state,
         "Не знаю"
@@ -607,25 +541,12 @@ async def edit_value_handler(
         return
 
     try:
-        updated_draft = update_draft(data["project_draft"], field, value)
-    except ValueError as error:
+        updated_draft = await dialog.edit_field(state.key.user_id, data["draft_id"], field, value)
+    except dialog.ConversationError as error:
         await message.answer(str(error))
         return
 
-    new_value = updated_draft.get(field, updated_draft["user_context"].get(field))
-    draft_edits = data.get("draft_edits", []) + [
-        {
-            "field": field,
-            "value": new_value,
-        }
-    ]
-
-    await state.update_data(
-        project_draft=updated_draft,
-        draft_edits=draft_edits,
-        confirmed=False,
-        editing_field=None
-    )
+    await state.update_data(project_draft=updated_draft, confirmed=False, editing_field=None)
 
     await message.answer(
         "✅ Данные успешно обновлены."
