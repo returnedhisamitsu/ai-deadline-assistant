@@ -1,5 +1,7 @@
 """Просмотр проектов, выполнение задач и перепланирование."""
 
+import asyncio
+import logging
 from datetime import date
 
 from aiogram import Router, F
@@ -7,14 +9,7 @@ from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
-from bot.mock_projects import (
-    get_projects,
-    get_project_details,
-    complete_task,
-    propose_replan,
-    confirm_replan,
-    discard_replan,
-)
+from services.project_view_service import get_user_project_views, get_project_view
 
 from .analysis import format_duration
 from .utils import get_active_callback_message
@@ -33,33 +28,7 @@ WEEKDAY_NAMES = [
     "Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"
 ]
 
-REPLAN_OPTIONS = {
-    "time": (
-        "⏱ Выбери доступное время в день:",
-        [
-            ("30 минут", "30"),
-            ("1 час", "60"),
-            ("1 час 30 минут", "90"),
-            ("2 часа", "120"),
-        ],
-    ),
-    "days": (
-        "📆 Выбери доступные дни:",
-        [
-            ("Каждый день", "all"),
-            ("По будням", "weekdays"),
-            ("По выходным", "weekend"),
-        ],
-    ),
-    "deadline": (
-        "📅 Как изменить дедлайн?",
-        [
-            ("Продлить на 1 день", "1"),
-            ("Продлить на 3 дня", "3"),
-            ("Сократить на 1 день", "-1"),
-        ],
-    ),
-}
+logger = logging.getLogger(__name__)
 
 
 def format_date(value: str) -> str:
@@ -103,25 +72,12 @@ def format_constraints(project: dict) -> str:
     )
 
 
-def format_schedule(
-    schedule: dict,
-    tasks: list[dict]
-) -> str:
-    """Форматирует полученное расписание."""
-
-    lines = [
-        "📅 Расписание:",
-        f"Версия: {schedule['version']}",
-    ]
-
-    if schedule["validation_status"] == "over_capacity":
-        lines.extend([
-            "",
-            "⚠️ Недостаточно доступного времени.",
-            "Измени параметры планирования.",
-        ])
-
-        return "\n".join(lines)
+def format_schedule(schedule: dict | None, tasks: list[dict]) -> str:
+    if schedule is None:
+        return "📅 Активное расписание пока не создано."
+    lines = ["📅 Расписание:"]
+    if not schedule["days"]:
+        return "📅 Расписание не содержит запланированных задач."
 
     tasks_by_id = {
         task["id"]: task
@@ -132,7 +88,7 @@ def format_schedule(
         lines.extend(["", format_date(day["date"])])
 
         for item in day["items"]:
-            task = tasks_by_id[item["task_id"]]
+            task = tasks_by_id.get(item["task_id"], {"title": "Задача недоступна", "status": "pending"})
 
             icon = (
                 "✅" if task["status"] == "completed" else "•"
@@ -149,7 +105,7 @@ def format_schedule(
 def format_project_details(
     project: dict,
     tasks: list[dict],
-    schedule: dict,
+    schedule: dict | None,
     progress: dict
 ) -> str:
     """Формирует текст с информацией о проекте."""
@@ -162,7 +118,7 @@ def format_project_details(
     lines = [
         f"📁 {project['title']}",
         "",
-        "⚠️ Демонстрационные данные.",
+        project["description"],
         "",
         f"Статус: {status}",
         format_constraints(project),
@@ -171,6 +127,9 @@ def format_project_details(
         "",
         "📋 Задачи:",
     ]
+
+    if not tasks:
+        lines.append("Задачи пока не созданы.")
 
     for task in tasks:
         icon = "✅" if task["status"] == "completed" else "○"
@@ -213,7 +172,8 @@ async def edit_screen(
     await callback.answer(notification)
 
     await message.edit_text(
-        text,
+        text if len(text) <= 3900 else text[:3900] + "\n… (часть данных не показана)",
+        parse_mode=None,
         reply_markup=keyboard.as_markup()
     )
 
@@ -226,33 +186,23 @@ async def show_project_details(
 ) -> None:
     """Получает и отображает актуальные данные проекта."""
 
-    result = await get_project_details(
-        callback.from_user.id,
-        project_id
-    )
-
+    try:
+        result = await asyncio.to_thread(get_project_view, callback.from_user.id, int(project_id))
+    except (ValueError, OverflowError):
+        result = None
+    except Exception:
+        logger.exception("Ошибка загрузки проекта")
+        await callback.answer("Не удалось загрузить проект.", show_alert=True)
+        return
     if result is None:
-        await callback.answer(
-            "Проект не найден.",
-            show_alert=True
-        )
+        await callback.answer("Проект не найден.", show_alert=True)
         return
 
-    project, tasks, schedule, progress = result
-
-    buttons = [
-        (
-            f"✅ {task['title']}",
-            f"task:complete:{task['id']}"
-        )
-        for task in tasks
-        if task["status"] == "pending"
-    ]
-
-    if project["status"] == "active":
-        buttons.append(
-            ("🔄 Перепланировать", f"rp:menu:{project_id}")
-        )
+    project = result["project"]
+    tasks = result["tasks"]
+    schedule = result["schedule"]
+    progress = result["progress"]
+    buttons = []
 
     buttons.extend([
         ("⬅️ К списку проектов", "project:list"),
@@ -284,7 +234,13 @@ async def projects_handler(
 
     await state.clear()
 
-    projects = await get_projects(callback.from_user.id)
+    try:
+        views = await asyncio.to_thread(get_user_project_views, callback.from_user.id)
+    except Exception:
+        logger.exception("Ошибка загрузки списка проектов")
+        await callback.answer("Не удалось загрузить проекты.", show_alert=True)
+        return
+    projects = [view["project"] for view in views]
 
     buttons = []
 
@@ -294,7 +250,7 @@ async def projects_handler(
         )
 
         buttons.append((
-            f"{icon} {project['title']}",
+            f"{icon} {project['title'][:60]}",
             f"project:open:{project['id']}"
         ))
 
@@ -303,7 +259,7 @@ async def projects_handler(
     text = "📁 Мои проекты\n\n"
 
     if projects:
-        text += "⚠️ Демонстрационные данные.\n\nВыбери проект:"
+        text += "Выбери проект:"
     else:
         text += "У тебя пока нет проектов."
 
@@ -329,8 +285,6 @@ async def open_project_handler(
 
     project_id = callback.data.removeprefix("project:open:")
 
-    await discard_replan(callback.from_user.id, project_id)
-
     await show_project_details(
         callback,
         message,
@@ -338,219 +292,7 @@ async def open_project_handler(
     )
 
 
-@router.callback_query(F.data.startswith("task:complete:"))
-async def complete_task_handler(
-    callback: CallbackQuery,
-    state: FSMContext
-) -> None:
-    """Отмечает задачу выполненной и обновляет проект."""
-
-    message = await get_active_callback_message(callback, state)
-
-    if message is None:
-        return
-
-    task_id = callback.data.removeprefix("task:complete:")
-
-    project_id = await complete_task(
-        callback.from_user.id,
-        task_id
-    )
-
-    if project_id is None:
-        await callback.answer(
-            "Задача уже выполнена или не найдена.",
-            show_alert=True
-        )
-        return
-
-    await show_project_details(
-        callback,
-        message,
-        project_id,
-        notification="Задача выполнена!"
-    )
-
-
-@router.callback_query(F.data.startswith("rp:"))
-async def replan_handler(
-    callback: CallbackQuery,
-    state: FSMContext
-) -> None:
-    """Обрабатывает действия перепланирования."""
-
-    message = await get_active_callback_message(callback, state)
-
-    if message is None:
-        return
-
-    parts = callback.data.split(":")
-
-    if len(parts) < 3:
-        await callback.answer("Некорректное действие.")
-        return
-
-    action = parts[1]
-    project_id = parts[2]
-    user_id = callback.from_user.id
-
-    result = await get_project_details(user_id, project_id)
-
-    if result is None or result[0]["status"] != "active":
-        await callback.answer(
-            "Перепланирование недоступно.",
-            show_alert=True
-        )
-        return
-
-    project = result[0]
-
-    back_button = (
-        "⬅️ Назад",
-        f"rp:menu:{project_id}"
-    )
-
-    cancel_button = (
-        "Отмена",
-        f"project:open:{project_id}"
-    )
-
-    if action == "menu":
-
-        await discard_replan(user_id, project_id)
-
-        await edit_screen(
-            callback,
-            message,
-            "🔄 Перепланирование\n\n"
-            f"{format_constraints(project)}\n\n"
-            "Что необходимо изменить?",
-            [
-                (
-                    "⏱ Доступное время",
-                    f"rp:field:{project_id}:time"
-                ),
-                (
-                    "📆 Доступные дни",
-                    f"rp:field:{project_id}:days"
-                ),
-                (
-                    "📅 Дедлайн",
-                    f"rp:field:{project_id}:deadline"
-                ),
-                (
-                    "⏭ Пропустил сегодняшний день",
-                    f"rp:set:{project_id}:skip:today"
-                ),
-                cancel_button,
-            ]
-        )
-
-    elif action == "field" and len(parts) == 4:
-
-        field = parts[3]
-        option = REPLAN_OPTIONS.get(field)
-
-        if option is None:
-            await callback.answer("Неизвестный параметр.")
-            return
-
-        text, values = option
-
-        buttons = [
-            (
-                title,
-                f"rp:set:{project_id}:{field}:{value}"
-            )
-            for title, value in values
-        ]
-
-        buttons.append(back_button)
-
-        await edit_screen(
-            callback,
-            message,
-            text,
-            buttons
-        )
-
-    elif action == "set" and len(parts) == 5:
-
-        field, value = parts[3], parts[4]
-
-        proposal = await propose_replan(
-            user_id,
-            project_id,
-            field,
-            value
-        )
-
-        if proposal is None:
-            await callback.answer(
-                "Не удалось сформировать расписание.",
-                show_alert=True
-            )
-            return
-
-        project, tasks, schedule, progress = proposal
-
-        text = (
-            "📅 Новое расписание\n\n"
-            f"{format_constraints(project)}\n\n"
-            f"{format_progress(progress)}\n\n"
-            f"{format_schedule(schedule, tasks)}\n\n"
-            "Выполненные задачи сохранены.\n"
-            "Текущий план пока не изменён."
-        )
-
-        buttons = []
-
-        if schedule["validation_status"] == "valid":
-            buttons.append((
-                "✅ Принять расписание",
-                f"rp:accept:{project_id}:{schedule['version']}"
-            ))
-
-        buttons.extend([
-            (
-                "⬅️ Изменить параметры",
-                f"rp:menu:{project_id}"
-            ),
-            cancel_button,
-        ])
-
-        await edit_screen(
-            callback,
-            message,
-            text,
-            buttons
-        )
-
-    elif (
-        action == "accept"
-        and len(parts) == 4
-        and parts[3].isdigit()
-    ):
-
-        accepted = await confirm_replan(
-            user_id,
-            project_id,
-            int(parts[3])
-        )
-
-        if not accepted:
-            await callback.answer(
-                "Расписание устарело или недоступно.",
-                show_alert=True
-            )
-            return
-
-        await show_project_details(
-            callback,
-            message,
-            project_id,
-            notification="Новое расписание принято!"
-        )
-
-    else:
-        await callback.answer("Неизвестное действие.")
+@router.callback_query(F.data.startswith("task:complete:") | F.data.startswith("rp:"))
+async def unavailable_action(callback: CallbackQuery) -> None:
+    """Старые кнопки не должны обращаться к демонстрационным данным."""
+    await callback.answer("Действие пока недоступно.", show_alert=True)
