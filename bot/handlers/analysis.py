@@ -1,7 +1,5 @@
 """Запуск анализа и отображение его результата в Telegram."""
 
-import logging
-
 from aiogram import Router
 from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
@@ -11,20 +9,19 @@ from bot.keyboards import (
     get_back_menu,
     get_analysis_menu,
 )
-from bot.mock_analysis import analyze_project
+from services.analysis_service import AnalysisBusy, AnalysisError, analyze_project
 from bot.states import ProjectCreation
 
 from .utils import send_prompt
 
 
 router = Router(name="analysis")
-logger = logging.getLogger(__name__)
 
 
 DIFFICULTY_LABELS = {
-    "low": "Низкая",
+    "easy": "Низкая",
     "medium": "Средняя",
-    "high": "Высокая",
+    "hard": "Высокая",
 }
 
 PRIORITY_LABELS = {
@@ -68,8 +65,6 @@ def format_analysis(result: dict) -> str:
 
     lines = [
         "📊 Результат анализа проекта",
-        "",
-        "⚠️ Тестовые данные. Это не результат работы AI.",
         "",
         result["summary"],
         "",
@@ -120,40 +115,28 @@ async def show_analysis(
         )
         return
 
-    try:
-        result = await analyze_project(
-            data["project_draft"]
-        )
-
-        if result.get("status") != "analysis_ready":
-            raise ValueError(
-                "Сервис не вернул готовый анализ"
-            )
-
-        text = format_analysis(result)
-
-    except Exception:
-        logger.exception(
-            "Не удалось получить анализ проекта"
-        )
-
-        await send_prompt(
-            message,
-            state,
-            "Не удалось подготовить анализ.\n\n"
-            "Введи /retry для повторной попытки "
-            "или вернись в меню.",
-            get_back_menu()
-        )
-
+    project_id = data.get("project_id")
+    if not project_id:
+        await message.answer("Открой сохранённый проект через меню.")
         return
+
+    try:
+        result = await analyze_project(state.key.user_id, project_id)
+    except AnalysisBusy as error:
+        await message.answer(str(error))
+        return
+    except AnalysisError as error:
+        if (await state.get_data()).get("project_id") == project_id:
+            await send_prompt(message, state, str(error), get_back_menu())
+        return
+
+    # Пользователь мог выйти в меню, пока Groq готовил задачи.
+    if (await state.get_data()).get("project_id") != project_id:
+        return
+    text = format_analysis(result)
 
     await state.update_data(
         analysis_result=result
-    )
-
-    await state.set_state(
-        ProjectCreation.analysis_ready
     )
 
     while len(text) > 3500:
@@ -174,6 +157,9 @@ async def show_analysis(
         text,
         get_analysis_menu()
     )
+    # При сбое доставки /retry повторно прочитает результат из SQLite.
+    if (await state.get_data()).get("project_id") == project_id:
+        await state.set_state(ProjectCreation.analysis_ready)
 
 
 @router.message(

@@ -1,3 +1,4 @@
+from graphlib import CycleError, TopologicalSorter
 
 from ai.models import AnalysisTask
 from database import save_tasks_atomically
@@ -15,8 +16,18 @@ PRIORITY_MAPPING = {
 def save_ai_tasks(
     project_id: int,
     ai_tasks: list[AnalysisTask],
+    *,
+    user_id: int | None = None,
+    analysis_json: str | None = None,
 ) -> list[Task]:
     """Преобразует задачи AI в Backend-модели и сохраняет их."""
+
+    if not ai_tasks:
+        raise ValueError("AI не вернул задачи.")
+    if any(not task.title.strip() or not task.description.strip() for task in ai_tasks):
+        raise ValueError("Пустое название или описание задачи.")
+    if len({task.order for task in ai_tasks}) != len(ai_tasks):
+        raise ValueError("Порядковые номера задач повторяются.")
 
     # 1. Проверяем уникальность ключей AI.
     task_keys = [task.key for task in ai_tasks]
@@ -65,6 +76,11 @@ def save_ai_tasks(
 
         dependency_indexes.append(dependencies)
 
+    try:
+        TopologicalSorter(dict(enumerate(dependency_indexes))).prepare()
+    except CycleError as exc:
+        raise ValueError("Циклические зависимости задач.") from exc
+
     # 4. Преобразуем задачи AI в Backend-модели.
     backend_tasks = []
 
@@ -88,4 +104,6 @@ def save_ai_tasks(
     return save_tasks_atomically(
         backend_tasks,
         dependency_indexes,
+        user_id=user_id,
+        analysis_json=analysis_json,
     )

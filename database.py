@@ -553,9 +553,26 @@ def get_tasks_by_project(project_id: int) -> list[Task]:
     return tasks
 
 
+class AnalysisConflict(Exception):
+    """Проект недоступен или уже получил набор задач."""
+
+
+def get_project_analysis(project_id: int, user_id: int) -> str | None:
+    with closing(get_connection()) as connection:
+        row = connection.execute("""
+            SELECT a.result_json FROM project_analyses a
+            JOIN projects p ON p.id = a.project_id
+            WHERE p.id = ? AND p.user_id = ?
+        """, (project_id, user_id)).fetchone()
+        return row[0] if row else None
+
+
 def save_tasks_atomically(
     tasks: list[Task],
     dependency_indexes: list[list[int]],
+    *,
+    user_id: int | None = None,
+    analysis_json: str | None = None,
 ) -> list[Task]:
     """Сохраняет набор задач и их зависимости одной транзакцией."""
 
@@ -581,6 +598,22 @@ def save_tasks_atomically(
     try:
         cursor = connection.cursor()
         task_ids = []
+        if analysis_json is not None:
+            if not tasks or user_id is None:
+                raise ValueError("Для анализа нужны задачи и владелец проекта.")
+            project_id = tasks[0].project_id
+            if any(task.project_id != project_id for task in tasks):
+                raise ValueError("Задачи относятся к разным проектам.")
+            cursor.execute("BEGIN IMMEDIATE")
+            cursor.execute("""
+                INSERT INTO project_analyses (project_id, result_json)
+                SELECT id, ? FROM projects
+                WHERE id = ? AND user_id = ?
+                  AND NOT EXISTS (SELECT 1 FROM tasks WHERE project_id = projects.id)
+                ON CONFLICT(project_id) DO NOTHING
+            """, (analysis_json, project_id, user_id))
+            if cursor.rowcount != 1:
+                raise AnalysisConflict()
 
         # Сначала сохраняем все задачи без зависимостей.
         for task in tasks:
@@ -1772,6 +1805,13 @@ def init_database() -> None:
     """Создаёт и подготавливает базу данных."""
 
     create_projects_table()
+    with closing(get_connection()) as connection, connection:
+        connection.execute("""
+            CREATE TABLE IF NOT EXISTS project_analyses (
+                project_id INTEGER PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
+                result_json TEXT NOT NULL
+            )
+        """)
     create_tasks_table()
 
     create_schedules_table()
