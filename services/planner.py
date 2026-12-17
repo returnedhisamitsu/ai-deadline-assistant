@@ -3,6 +3,10 @@ from datetime import date, timedelta
 from models import Project, Schedule, ScheduleItem, Task
 
 
+class CapacityError(ValueError):
+    """Оставшаяся работа не помещается до дедлайна."""
+
+
 def next_working_day(
     current_date: date,
     available_weekdays: list[int],
@@ -24,7 +28,7 @@ def create_schedule(
         start_date = date.today()
 
     if start_date > project.deadline:
-        raise ValueError("Дата начала позже дедлайна проекта.")
+        raise CapacityError("Дата начала позже дедлайна проекта.")
 
     tasks_by_id = {task.id: task for task in tasks}
 
@@ -119,7 +123,7 @@ def create_schedule(
             while remaining_minutes > 0:
 
                 if current_date > project.deadline:
-                    raise ValueError(
+                    raise CapacityError(
                         f"Не удалось разместить задачу {task.id} "
                         "до дедлайна проекта."
                     )

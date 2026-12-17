@@ -9,6 +9,7 @@ from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
+from services.schedule_service import ProgressError, replan_project, update_progress_and_reschedule
 from services.project_view_service import get_user_project_views, get_project_view
 
 from .analysis import format_duration
@@ -141,7 +142,7 @@ def format_project_details(
 
     lines.extend([
         "",
-        format_schedule(schedule, tasks)
+        format_schedule(schedule, tasks) if project["status"] != "completed" else ""
     ])
 
     if project["status"] == "completed":
@@ -171,18 +172,20 @@ async def edit_screen(
 
     await callback.answer(notification)
 
-    await message.edit_text(
-        text if len(text) <= 3900 else text[:3900] + "\n… (часть данных не показана)",
-        parse_mode=None,
-        reply_markup=keyboard.as_markup()
-    )
+    markup = keyboard.as_markup()
+    if len(text) > 3900:
+        text = text[:3900] + "\n… (часть данных не показана)"
+    if message.text == text and message.reply_markup == markup:
+        return
+    await message.edit_text(text, parse_mode=None, reply_markup=markup)
 
 
 async def show_project_details(
     callback: CallbackQuery,
     message: Message,
     project_id: str,
-    notification: str | None = None
+    notification: str | None = None,
+    page: int = 0,
 ) -> None:
     """Получает и отображает актуальные данные проекта."""
 
@@ -203,6 +206,24 @@ async def show_project_details(
     schedule = result["schedule"]
     progress = result["progress"]
     buttons = []
+    done = {task["id"] for task in tasks if task["status"] == "completed"}
+    available = [task for task in tasks if task["id"] not in done
+                 and done.issuperset(task["depends_on"])]
+    page_size = 8
+    page = min(max(page, 0), max(0, (len(available) - 1) // page_size))
+    offset = page * page_size
+    for task in available[offset:offset + page_size]:
+        buttons.append((f"✅ Выполнить: {task['title'][:45]}",
+                        f"task:complete:{project['id']}:{task['id']}"))
+    if page:
+        buttons.append(("← Предыдущие задачи", f"tasks:page:{project['id']}:{page - 1}"))
+    if offset + page_size < len(available):
+        buttons.append(("Следующие задачи →", f"tasks:page:{project['id']}:{page + 1}"))
+    if len(done) < len(tasks):
+        label = "Перепланировать" if schedule else "Составить расписание"
+        buttons.append((f"📅 {label}", f"rp:{project['id']}"))
+    elif tasks and notification:
+        notification = "Все задачи выполнены! Проект завершён."
 
     buttons.extend([
         ("⬅️ К списку проектов", "project:list"),
@@ -292,7 +313,42 @@ async def open_project_handler(
     )
 
 
-@router.callback_query(F.data.startswith("task:complete:") | F.data.startswith("rp:"))
-async def unavailable_action(callback: CallbackQuery) -> None:
-    """Старые кнопки не должны обращаться к демонстрационным данным."""
-    await callback.answer("Действие пока недоступно.", show_alert=True)
+@router.callback_query(F.data.startswith("task:complete:") | F.data.startswith("rp:")
+                       | F.data.startswith("tasks:page:"))
+async def project_action(callback: CallbackQuery, state: FSMContext) -> None:
+    """Обновляет проект владельца и заново загружает его карточку."""
+    message = await get_active_callback_message(callback, state)
+    if message is None:
+        return
+
+    parts = callback.data.split(":")
+    user_id = callback.from_user.id
+    try:
+        if len(parts) == 4 and parts[:2] == ["tasks", "page"]:
+            await show_project_details(callback, message, parts[2], page=int(parts[3]))
+            return
+        if len(parts) == 4 and parts[:2] == ["task", "complete"]:
+            project_id, task_id = map(int, parts[2:])
+            plan = await asyncio.to_thread(
+                update_progress_and_reschedule, project_id, task_id, 0, user_id
+            )
+            notice = ("Задача выполнена. Расписание обновлено." if plan else
+                      "Задача выполнена. До дедлайна не хватает времени на оставшиеся задачи.")
+        elif len(parts) == 2 and parts[0] == "rp":
+            project_id = int(parts[1])
+            await asyncio.to_thread(replan_project, user_id, project_id)
+            notice = "Расписание обновлено."
+        else:
+            raise ProgressError("Открой актуальную карточку проекта.")
+    except ProgressError as error:
+        await callback.answer(str(error), show_alert=True)
+        return
+    except (ValueError, OverflowError):
+        await callback.answer("Не удалось обновить проект. Проверь задачи и сроки.", show_alert=True)
+        return
+    except Exception:
+        logger.exception("Ошибка обновления проекта")
+        await callback.answer("Изменения не сохранены. Повтори попытку.", show_alert=True)
+        return
+
+    await show_project_details(callback, message, str(project_id), notice)

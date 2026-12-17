@@ -1,4 +1,5 @@
 # Этот файл создан дополнительно для подключения планировщика и валидатора к базе данных
+from contextlib import closing
 from datetime import date
 
 from database import (
@@ -10,14 +11,15 @@ from database import (
     get_next_schedule_id,
     update_task,
     update_project,
+    confirm_schedule as confirm_schedule_in_db,
+    reject_schedule as reject_schedule_in_db,
+    get_connection,
+    store_project_progress,
     get_project_for_user,
 )
 from models import Schedule
-from services.progress import (
-    update_task_progress_and_save,
-    update_project_status,
-)
-from services.planner import create_schedule, reschedule_schedule
+from services.progress import update_task_progress
+from services.planner import CapacityError, create_schedule, reschedule_schedule
 from services.schedule_validator import validate_schedule
 from contextlib import closing, contextmanager
 from database import get_connection
@@ -132,68 +134,42 @@ def reschedule_and_save_schedule(
     return saved_schedule
 
 
+def confirm_schedule_for_user(schedule_id: int) -> bool:
+    """Подтверждает расписание по запросу пользователя."""
+
+    if schedule_id <= 0:
+        raise ValueError("ID расписания должен быть положительным.")
+
+    return confirm_schedule_in_db(schedule_id)
+
+
+def reject_schedule_for_user(schedule_id: int) -> bool:
+    """Отклоняет расписание по запросу пользователя."""
+
+    if schedule_id <= 0:
+        raise ValueError("ID расписания должен быть положительным.")
+
+    return reject_schedule_in_db(schedule_id)
+
+
+class ProgressError(ValueError):
+    """Сообщение для пользователя о недоступной операции."""
+
+
+def replan_project(user_id: int, project_id: int, start_date: date | None = None) -> Schedule:
+    """Перестраивает активный план без изменения задач."""
+    return _apply_progress(user_id, project_id, None, 0, start_date)
+
+
 def update_progress_and_reschedule(
     project_id: int,
     task_id: int,
     remaining_minutes: int,
     user_id: int,
     start_date: date | None = None,
-) -> Schedule:
-    """Обновляет прогресс, статус проекта и создаёт расписание."""
-
-    # 1. Проверяем существование проекта.
-    if user_id <= 0:
-        raise ValueError("ID пользователя должен быть положительным.")
-
-    project = get_project_for_user(project_id, user_id)
-
-    if project is None:
-        raise ValueError(f"Проект {project_id} не найден или у пользователя нет к нему доступа.")
-
-    # 2. Получаем задачу.
-    task = get_task(task_id)
-
-    if task is None:
-        raise ValueError(f"Задача {task_id} не найдена.")
-
-    # 3. Проверяем принадлежность задачи проекту.
-    if task.project_id != project_id:
-        raise ValueError("Задача не принадлежит указанному проекту.")
-
-    # 4. Сохраняем исходные состояния.
-    original_task = task.model_copy(deep=True)
-    original_project = project.model_copy(deep=True)
-
-    try:
-        # 5. Обновляем прогресс задачи.
-        update_task_progress_and_save(
-            task,
-            remaining_minutes,
-        )
-
-        # 6. Создаём новое расписание.
-        new_schedule_id = get_next_schedule_id()
-
-        new_schedule = reschedule_and_save_schedule(
-            project_id=project_id,
-            schedule_id=new_schedule_id,
-            start_date=start_date,
-        )
-
-        # 7. Обновляем статус проекта.
-        update_project_status(project_id, user_id)
-
-        return new_schedule
-
-    except Exception:
-        # 8. Восстанавливаем исходное состояние задачи.
-        update_task(original_task)
-
-        # 9. Восстанавливаем исходный статус проекта.
-        update_project(original_project, user_id)
-
-        # 10. Передаём ошибку дальше.
-        raise
+) -> Schedule | None:
+    """Возвращает новый план или None, если проект завершён или срок слишком близок."""
+    return _apply_progress(user_id, project_id, task_id, remaining_minutes, start_date)
 
 
 @contextmanager
@@ -260,3 +236,50 @@ def reject_schedule_for_user(schedule_id: int, user_id: int) -> bool:
     with _schedule_transaction() as connection:
         cursor = connection.execute("UPDATE schedules SET status='rejected' WHERE id=? AND status='pending' AND project_id IN (SELECT id FROM projects WHERE user_id=?)", (schedule_id, user_id))
         return cursor.rowcount == 1
+
+def _apply_progress(user_id: int, project_id: int, task_id: int | None,
+                    remaining_minutes: int, start_date: date | None) -> Schedule | None:
+    if user_id <= 0 or project_id <= 0:
+        raise ProgressError("Проект недоступен.")
+    with closing(get_connection()) as connection, connection:
+        # До чтения блокируем параллельную запись, включая двойной клик.
+        connection.execute("BEGIN IMMEDIATE")
+        project = get_project_for_user(project_id, user_id)
+        if project is None:
+            raise ProgressError("Проект недоступен.")
+        tasks = get_tasks_by_project(project_id)
+        if not tasks:
+            raise ProgressError("В проекте ещё нет задач.")
+        task = None
+        if task_id is not None:
+            task = next((t for t in tasks if t.id == task_id), None)
+            if task is None:
+                raise ProgressError("Эта задача не относится к проекту.")
+            if task.status == "completed":
+                raise ProgressError("Задача уже выполнена.")
+            done = {t.id for t in tasks if t.status == "completed"}
+            if remaining_minutes == 0 and not done.issuperset(task.depends_on):
+                raise ProgressError("Сначала выполни задачи, от которых зависит эта.")
+            update_task_progress(task, remaining_minutes)
+
+        finished = all(t.status == "completed" for t in tasks)
+        schedule = None
+        if finished:
+            if task is None:
+                raise ProgressError("Все задачи уже выполнены.")
+            project.status = "completed"
+        else:
+            project.status = "active"
+            try:
+                schedule = reschedule_schedule(project, tasks, start_date=start_date)
+            except CapacityError as exc:
+                if task is None:
+                    raise ProgressError("До дедлайна не хватает времени. Расписание не изменено.") from exc
+                # Сохраняем факт выполнения даже при просроченном дедлайне.
+            if schedule is not None:
+                errors = validate_schedule(project, tasks, schedule)
+                if errors:
+                    raise ValueError(" ".join(errors))
+
+        store_project_progress(connection, project, task, schedule)
+        return schedule

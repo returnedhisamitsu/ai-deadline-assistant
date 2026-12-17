@@ -1825,3 +1825,32 @@ def init_database() -> None:
     create_project_drafts_table()
     create_conversations_table()
     create_conversation_messages_table()
+
+
+def store_project_progress(connection: sqlite3.Connection, project: Project,
+                           task: Task | None, schedule: Schedule | None) -> None:
+    """Сохраняет изменения в транзакции вызывающего сервиса."""
+    if task is not None:
+        connection.execute("""
+            UPDATE tasks SET remaining_estimated_minutes = ?, status = ?, completed_at = ?
+            WHERE id = ? AND project_id = ?
+        """, (task.remaining_estimated_minutes, task.status,
+              task.completed_at.isoformat() if task.completed_at else None, task.id, project.id))
+    connection.execute("UPDATE projects SET status = ? WHERE id = ? AND user_id = ?",
+                       (project.status, project.id, project.user_id))
+    # Старая версия больше не отражает оставшуюся работу.
+    connection.execute("""
+        UPDATE schedules SET status = 'archived'
+        WHERE project_id = ? AND status IN ('active', 'pending')
+    """, (project.id,))
+    if schedule is not None:
+        cursor = connection.execute(
+            "INSERT INTO schedules (project_id, status) VALUES (?, 'active')", (project.id,)
+        )
+        schedule.id = cursor.lastrowid
+        schedule.status = "active"
+        connection.executemany("""
+            INSERT INTO schedule_items (schedule_id, task_id, scheduled_date, planned_minutes)
+            VALUES (?, ?, ?, ?)
+        """, [(schedule.id, item.task_id, item.scheduled_date.isoformat(), item.planned_minutes)
+              for item in schedule.items])
