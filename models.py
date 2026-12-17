@@ -128,6 +128,7 @@ class Schedule(BaseModel):
         "rejected",
     ] = "pending"
 
+    daily_limit: int | None = Field(default=None, ge=1, le=1440)
     items: list[ScheduleItem] = Field(default_factory=list)
 
 

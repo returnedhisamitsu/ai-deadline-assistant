@@ -12,7 +12,8 @@ from aiogram.utils.keyboard import InlineKeyboardBuilder
 from services.schedule_service import ProgressError, replan_project, update_progress_and_reschedule
 from services.project_view_service import get_user_project_views, get_project_view
 
-from .analysis import format_duration
+from bot.states import ProjectCreation
+from .analysis import format_duration, show_analysis
 from .utils import get_active_callback_message
 
 
@@ -219,6 +220,8 @@ async def show_project_details(
         buttons.append(("← Предыдущие задачи", f"tasks:page:{project['id']}:{page - 1}"))
     if offset + page_size < len(available):
         buttons.append(("Следующие задачи →", f"tasks:page:{project['id']}:{page + 1}"))
+    if not tasks and project["status"] != "completed":
+        buttons.append(("✨ Сгенерировать план", f"project:analyze:{project['id']}"))
     if len(done) < len(tasks):
         label = "Перепланировать" if schedule else "Составить расписание"
         buttons.append((f"📅 {label}", f"rp:{project['id']}"))
@@ -311,6 +314,35 @@ async def open_project_handler(
         message,
         project_id
     )
+
+
+@router.callback_query(F.data.startswith("project:analyze:"))
+async def resume_analysis(callback: CallbackQuery, state: FSMContext) -> None:
+    """Восстанавливает запуск анализа из сохранённого проекта после выхода или перезапуска."""
+    if await state.get_state() is not None:
+        await callback.answer("Сначала заверши текущее действие или открой /menu.")
+        return
+    message = await get_active_callback_message(callback, state)
+    if message is None:
+        return
+    try:
+        project_id = int(callback.data.removeprefix("project:analyze:"))
+        view = await asyncio.to_thread(get_project_view, callback.from_user.id, project_id)
+    except (ValueError, OverflowError):
+        view = None
+    except Exception:
+        logger.exception("Ошибка загрузки проекта для анализа")
+        await callback.answer("Не удалось загрузить проект.", show_alert=True)
+        return
+    if not view or view["tasks"] or view["project"]["status"] == "completed":
+        await callback.answer("Проект недоступен или план уже создан.", show_alert=True)
+        return
+
+    await callback.answer("Готовлю план…")
+    await state.set_data({"project_id": project_id, "confirmed": True,
+                          "active_message_id": message.message_id})
+    await state.set_state(ProjectCreation.waiting_for_analysis)
+    await show_analysis(message, state)
 
 
 @router.callback_query(F.data.startswith("task:complete:") | F.data.startswith("rp:")

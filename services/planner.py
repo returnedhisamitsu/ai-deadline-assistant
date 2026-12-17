@@ -75,6 +75,9 @@ def create_schedule(
         if task.id not in completed_ids
     }
 
+    if not pending_tasks or project.status == "completed":
+        raise ValueError("Нет незавершённых задач для планирования.")
+
     while pending_tasks:
 
         ready_tasks = [

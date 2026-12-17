@@ -127,7 +127,7 @@ async def confirm_schedule_handler(callback: CallbackQuery, state: FSMContext):
     if not view or data.get('schedule_error'):
         return
     try:
-        accepted = await asyncio.to_thread(service.confirm_schedule_for_user, view['schedule']['id'], callback.from_user.id, view['project']['daily_available_minutes'])
+        accepted = await asyncio.to_thread(service.confirm_schedule_for_user, view['schedule']['id'], callback.from_user.id)
     except ValueError as exc:
         await message.answer(str(exc))
         return

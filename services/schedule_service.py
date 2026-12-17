@@ -1,5 +1,5 @@
 # Этот файл создан дополнительно для подключения планировщика и валидатора к базе данных
-from contextlib import closing
+from contextlib import closing, contextmanager
 from datetime import date
 
 from database import (
@@ -7,12 +7,6 @@ from database import (
     get_tasks_by_project,
     save_schedule,
     get_schedule,
-    get_task,
-    get_next_schedule_id,
-    update_task,
-    update_project,
-    confirm_schedule as confirm_schedule_in_db,
-    reject_schedule as reject_schedule_in_db,
     get_connection,
     store_project_progress,
     get_project_for_user,
@@ -21,8 +15,7 @@ from models import Schedule
 from services.progress import update_task_progress
 from services.planner import CapacityError, create_schedule, reschedule_schedule
 from services.schedule_validator import validate_schedule
-from contextlib import closing, contextmanager
-from database import get_connection
+
 
 def create_and_save_schedule(
     project_id: int,
@@ -49,6 +42,7 @@ def create_and_save_schedule(
     )
 
     # 3.1. Устанавливаем статус ожидания подтверждения.
+    schedule.daily_limit = project.daily_available_minutes
     schedule.status = "pending"
 
     # 4. Проверяем расписание.
@@ -104,6 +98,7 @@ def reschedule_and_save_schedule(
     )
 
     # 3.1. Новое расписание ожидает подтверждения пользователя.
+    schedule.daily_limit = project.daily_available_minutes
     schedule.status = "pending"
 
     # 4. Проверяем новое расписание.
@@ -132,24 +127,6 @@ def reschedule_and_save_schedule(
         )
 
     return saved_schedule
-
-
-def confirm_schedule_for_user(schedule_id: int) -> bool:
-    """Подтверждает расписание по запросу пользователя."""
-
-    if schedule_id <= 0:
-        raise ValueError("ID расписания должен быть положительным.")
-
-    return confirm_schedule_in_db(schedule_id)
-
-
-def reject_schedule_for_user(schedule_id: int) -> bool:
-    """Отклоняет расписание по запросу пользователя."""
-
-    if schedule_id <= 0:
-        raise ValueError("ID расписания должен быть положительным.")
-
-    return reject_schedule_in_db(schedule_id)
 
 
 class ProgressError(ValueError):
@@ -195,6 +172,10 @@ def _owned_project(project_id, user_id, daily_limit=None):
     tasks = get_tasks_by_project(project_id)
     if not tasks:
         raise ValueError('Сначала необходимо сохранить задачи AI-анализа.')
+    if project.status == "completed" or not any(
+        t.status != "completed" and t.remaining_estimated_minutes > 0 for t in tasks
+    ):
+        raise ValueError("Все задачи выполнены. Расписание больше не требуется.")
     return project, tasks
 
 
@@ -207,7 +188,11 @@ def propose_schedule(project_id: int, user_id: int, daily_limit: int | None = No
         if errors:
             raise ValueError('\n'.join(errors))
         connection.execute("UPDATE schedules SET status='rejected' WHERE project_id=? AND status='pending'", (project_id,))
-        cursor = connection.execute("INSERT INTO schedules(project_id,status) VALUES (?, 'pending')", (project_id,))
+        schedule.daily_limit = project.daily_available_minutes
+        cursor = connection.execute(
+            "INSERT INTO schedules(project_id, status, daily_limit) VALUES (?, 'pending', ?)",
+            (project_id, schedule.daily_limit),
+        )
         schedule.id = cursor.lastrowid
         connection.executemany('INSERT INTO schedule_items(schedule_id,task_id,scheduled_date,planned_minutes) VALUES (?,?,?,?)', [(schedule.id, item.task_id, item.scheduled_date.isoformat(), item.planned_minutes) for item in schedule.items])
         return {'project': project.model_dump(mode='json'), 'tasks': [task.model_dump(mode='json') for task in tasks], 'schedule': schedule.model_dump(mode='json'), 'validation_status': 'valid'}
@@ -219,8 +204,12 @@ def confirm_schedule_for_user(schedule_id: int, user_id: int, daily_limit: int |
         schedule = get_schedule(schedule_id)
         if schedule is None or schedule.status != 'pending':
             return False
-        project, tasks = _owned_project(schedule.project_id, user_id, daily_limit)
+        # У предложений до миграции лимит не сохранялся.
+        limit = schedule.daily_limit if schedule.daily_limit is not None else daily_limit
+        project, tasks = _owned_project(schedule.project_id, user_id, limit)
         errors = validate_schedule(project, tasks, schedule)
+        if not schedule.items:
+            raise ValueError("Нельзя подтвердить пустое расписание.")
         if any(item.scheduled_date < date.today() for item in schedule.items):
             errors.append('Расписание устарело. Создай новый вариант.')
         if errors:

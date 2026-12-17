@@ -830,29 +830,17 @@ def create_schedules_table() -> None:
         connection.close()
 
 
-def add_schedule_status_column() -> None:
-    """Добавляет столбец status в таблицу schedules."""
-
-    connection = get_connection()
-
-    try:
-        cursor = connection.cursor()
-
-        cursor.execute("PRAGMA table_info(schedules)")
-        columns = [row[1] for row in cursor.fetchall()]
-
+def migrate_schedule_columns() -> None:
+    """Обновляет старые базы, не меняя существующие варианты расписания."""
+    with closing(get_connection()) as connection, connection:
+        connection.execute("BEGIN IMMEDIATE")
+        columns = {row[1] for row in connection.execute("PRAGMA table_info(schedules)")}
         if "status" not in columns:
-            cursor.execute(
-                """
-                ALTER TABLE schedules
-                ADD COLUMN status TEXT NOT NULL DEFAULT 'active'
-                """
+            connection.execute("ALTER TABLE schedules ADD COLUMN status TEXT NOT NULL DEFAULT 'active'")
+        if "daily_limit" not in columns:
+            connection.execute(
+                "ALTER TABLE schedules ADD COLUMN daily_limit INTEGER CHECK(daily_limit BETWEEN 1 AND 1440)"
             )
-
-            connection.commit()
-
-    finally:
-        connection.close()
 
 
 def create_active_schedule_index() -> None:
@@ -902,16 +890,18 @@ def save_schedule(schedule: Schedule) -> None:
         # Сохраняем основную информацию о расписании.
         cursor.execute(
             """
-            INSERT INTO schedules (id, project_id, status)
-            VALUES (?, ?, ?)
+            INSERT INTO schedules (id, project_id, status, daily_limit)
+            VALUES (?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
                 project_id = excluded.project_id,
-                status = excluded.status
+                status = excluded.status,
+                daily_limit = excluded.daily_limit
             """,
             (
                 schedule.id,
                 schedule.project_id,
                 schedule.status,
+                schedule.daily_limit,
             ),
         )
 
@@ -1815,7 +1805,7 @@ def init_database() -> None:
     create_tasks_table()
 
     create_schedules_table()
-    add_schedule_status_column()
+    migrate_schedule_columns()
 
     create_schedule_items_table()
 
@@ -1845,8 +1835,10 @@ def store_project_progress(connection: sqlite3.Connection, project: Project,
     """, (project.id,))
     if schedule is not None:
         cursor = connection.execute(
-            "INSERT INTO schedules (project_id, status) VALUES (?, 'active')", (project.id,)
+            "INSERT INTO schedules (project_id, status, daily_limit) VALUES (?, 'active', ?)",
+            (project.id, project.daily_available_minutes)
         )
+        schedule.daily_limit = project.daily_available_minutes
         schedule.id = cursor.lastrowid
         schedule.status = "active"
         connection.executemany("""
