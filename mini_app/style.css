@@ -81,16 +81,6 @@ button:focus-visible {
     margin: 6px 0 18px;
 }
 
-.demo-banner {
-    padding: 10px;
-    margin-bottom: 24px;
-    border: 1px solid var(--border);
-    border-radius: 10px;
-    color: var(--muted);
-    font-size: 12px;
-    text-align: center;
-}
-
 .list {
     display: grid;
     gap: 12px;

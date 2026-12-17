@@ -2,6 +2,9 @@
 const tg = window.Telegram?.WebApp;
 
 let projects = [];
+let selectedId = null;
+const refreshButton = document.getElementById("refresh-button");
+refreshButton.addEventListener("click", loadProjects);
 
 const projectsScreen =
     document.getElementById("projects-screen");
@@ -120,6 +123,8 @@ async function fetchProjects() {
 }
 
 async function loadProjects() {
+    refreshButton.disabled = true;
+    refreshButton.textContent = "Обновляем…";
     projectsList.replaceChildren(
         createElement(
             "p",
@@ -132,6 +137,13 @@ async function loadProjects() {
         projects = await fetchProjects();
 
         renderProjects();
+        const selected = projects.find(data => data.project.id === selectedId);
+        if (selected) {
+            openProject(selected);
+        } else if (selectedId !== null) {
+            showProjects();
+        }
+        refreshButton.hidden = false;
 
     } catch (error) {
         console.error(
@@ -140,6 +152,8 @@ async function loadProjects() {
         );
 
         projects = [];
+        refreshButton.hidden = true;
+        showProjects();
 
         let messageText =
             "Не удалось загрузить проекты.";
@@ -203,6 +217,9 @@ async function loadProjects() {
         }
 
         projectsList.replaceChildren(card);
+    } finally {
+        refreshButton.disabled = false;
+        refreshButton.textContent = "↻ Обновить данные";
     }
 }
 
@@ -470,6 +487,7 @@ function renderSchedule(schedule, tasks) {
 }
 
 function openProject(data) {
+    selectedId = data.project.id;
     const { project, tasks, schedule, progress } = data;
 
     document.getElementById("project-title")
@@ -491,6 +509,7 @@ function openProject(data) {
 }
 
 function showProjects() {
+    selectedId = null;
     detailsScreen.hidden = true;
     projectsScreen.hidden = false;
 
