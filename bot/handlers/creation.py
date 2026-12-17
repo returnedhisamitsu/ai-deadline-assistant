@@ -1,5 +1,6 @@
 """Создание проекта, уточняющий диалог и подтверждение данных."""
 
+import json
 from uuid import uuid4
 
 from aiogram.filters import Command
@@ -383,21 +384,32 @@ async def confirm_project_handler(
     if message is None:
         return
 
-    await state.update_data(
-        confirmed=True
-    )
-
-    await state.set_state(
-        ProjectCreation.waiting_for_analysis
-    )
-
+    data = await state.get_data()
     await callback.answer()
+    try:
+        project = await dialog.confirm_project(state.key.user_id, data["draft_id"])
+    except dialog.RequiredFieldError as error:
+        await state.update_data(project_draft=error.data, editing_field=error.field)
+        await state.set_state(ProjectCreation.waiting_for_edit_value)
+        await message.edit_reply_markup(reply_markup=None)
+        await send_prompt(message, state, str(error), get_edit_input_menu())
+        return
+    except dialog.ConversationError as error:
+        await message.answer(str(error))
+        return
 
+    # Сохраняем ID реального проекта для следующего этапа.
+    project_data = project.model_dump(mode="json")
+    project_data["user_context"] = json.loads(project.user_context or "{}")
+    await state.update_data(
+        confirmed=True, project_id=project.id,
+        project_draft=project_data, draft_id=None,
+    )
+    await state.set_state(ProjectCreation.waiting_for_analysis)
     await message.edit_text(
-        "✅ Исходные данные подтверждены!\n\n"
+        "✅ Проект сохранён!\n\n"
         "Подготавливаю результат анализа…"
     )
-
     await show_analysis(message, state)
 
 
@@ -481,7 +493,7 @@ async def choose_edit_field_handler(
     )
 
     extra_hint = {
-        "deadline": " Формат ГГГГ-ММ-ДД. Чтобы убрать дату, напиши «Не знаю».",
+        "deadline": " Формат ГГГГ-ММ-ДД.",
         "daily_available_minutes": " Введи число от 1 до 1440.",
         "available_weekdays": " Введи дни через запятую, например 1, 3, 5 (Пн = 1, Вс = 7).",
         "skills": " Перечисли навыки через запятую или напиши «Не знаю».",

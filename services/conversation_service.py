@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import json
 import sqlite3
 from copy import deepcopy
 from datetime import date
@@ -10,6 +11,8 @@ from typing import Any
 
 from groq import APIStatusError, GroqError
 
+from models import Project
+from pydantic import ValidationError
 from services import draft_service as drafts
 from ai.integration import AIIntegration
 from ai.models import CollectedProjectData, ConversationResponse
@@ -92,7 +95,9 @@ def update_draft(project_draft: dict[str, Any], field: str, value: str) -> dict[
             raise ValueError("Перечисли навыки через запятую.")
         draft["user_context"]["skills"] = [] if unknown else skills
     elif field == "deadline":
-        draft[field] = None if unknown else value
+        if unknown:
+            raise ValueError("Для расписания необходим дедлайн.")
+        draft[field] = value
     elif field == "daily_available_minutes":
         if not value.isdecimal() or not 1 <= int(value) <= 1440:
             raise ValueError("Укажи количество минут от 1 до 1440.")
@@ -265,3 +270,50 @@ async def process_user_message(user_id: int, draft_id: int, text: str | None = N
     await _storage(drafts.save_dialog_step, draft_id, user_id, stored,
                    [{"role": "assistant", "content": reply}], result["status"])
     return result
+
+
+REQUIRED_FIELD_QUESTIONS = {
+    "title": "Укажи название проекта.",
+    "description": "Опиши задание.",
+    "deadline": "Укажи дату завершения в формате ГГГГ-ММ-ДД.",
+    "daily_available_minutes": "Сколько минут в день ты готов заниматься? Введи число от 1 до 1440.",
+    "available_weekdays": "В какие дни ты можешь заниматься? Введи числа от 1 до 7 через запятую (Пн = 1).",
+}
+
+
+class RequiredFieldError(ConversationError):
+    def __init__(self, field: str, data: dict):
+        self.field = field
+        self.data = data
+        super().__init__(REQUIRED_FIELD_QUESTIONS[field])
+
+
+@_exclusive
+async def confirm_project(user_id: int, draft_id: int) -> Project:
+    """Проверяет актуальный черновик и атомарно создаёт проект."""
+    saved = await _load(user_id, draft_id)
+    if saved["status"] != "ready_for_confirmation":
+        raise ConversationError("Сначала заверши опрос.")
+    data = saved["project_draft"]
+    for field in REQUIRED_FIELD_QUESTIONS:
+        value = data.get(field)
+        if not value or isinstance(value, str) and not value.strip():
+            raise RequiredFieldError(field, data)
+    try:
+        project = Project(
+            id=0, user_id=user_id,
+            **{field: data[field] for field in REQUIRED_FIELD_QUESTIONS},
+            domain=data.get("domain"),
+            user_context=json.dumps(data.get("user_context") or {}, ensure_ascii=False),
+        )
+    except ValidationError as exc:
+        for error in exc.errors():
+            field = error["loc"][0]
+            if field in REQUIRED_FIELD_QUESTIONS:
+                raise RequiredFieldError(field, data) from exc
+        raise ConversationError("Проверь данные проекта.") from exc
+    if project.deadline < date.today():
+        raise RequiredFieldError("deadline", data)
+    if project.daily_available_minutes > 1440:
+        raise RequiredFieldError("daily_available_minutes", data)
+    return await _storage(drafts.confirm_draft, draft_id, user_id)
