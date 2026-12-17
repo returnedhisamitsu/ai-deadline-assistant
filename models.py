@@ -10,6 +10,9 @@ from pydantic import (
 )
 
 
+MINUTES_PER_DAY = 24 * 60
+
+
 class Project(BaseModel):
     id: int
     user_id: int
@@ -20,7 +23,7 @@ class Project(BaseModel):
     domain: str | None = None
     deadline: date
 
-    daily_available_minutes: int = Field(gt=0)
+    daily_available_minutes: int = Field(gt=0, le=MINUTES_PER_DAY)
     available_weekdays: list[int] = Field(
         min_length=1,
         max_length=7,
@@ -128,7 +131,7 @@ class Schedule(BaseModel):
         "rejected",
     ] = "pending"
 
-    daily_limit: int | None = Field(default=None, ge=1, le=1440)
+    daily_limit: int | None = Field(default=None, ge=1, le=MINUTES_PER_DAY)
     items: list[ScheduleItem] = Field(default_factory=list)
 
 

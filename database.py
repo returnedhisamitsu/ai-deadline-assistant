@@ -5,6 +5,7 @@ import json
 from contextlib import closing
 
 from models import (
+    MINUTES_PER_DAY,
     Project,
     ProjectDraft,
     Task,
@@ -866,6 +867,39 @@ def create_active_schedule_index() -> None:
         connection.close()
 
 
+def occupied_minutes(project_id: int, connection: sqlite3.Connection | None = None) -> dict[date, int]:
+    """Сумма по активным планам того же владельца без заменяемого проекта."""
+    if connection is None:
+        with closing(get_connection()) as reader:
+            return occupied_minutes(project_id, reader)
+    rows = connection.execute("""
+        SELECT i.scheduled_date, SUM(i.planned_minutes)
+        FROM projects current
+        JOIN projects other ON other.user_id = current.user_id AND other.id != current.id
+        JOIN schedules s ON s.project_id = other.id AND s.status = 'active'
+        JOIN schedule_items i ON i.schedule_id = s.id
+        WHERE current.id = ?
+        GROUP BY i.scheduled_date
+    """, (project_id,))
+    return {date.fromisoformat(day): minutes for day, minutes in rows}
+
+
+def _check_activation(connection: sqlite3.Connection, schedule_id: int) -> None:
+    """Защита прямых операций записи, выполняемых в обход сервиса расписаний."""
+    project_id, limit = connection.execute("""
+        SELECT s.project_id, COALESCE(s.daily_limit, p.daily_available_minutes)
+        FROM schedules s JOIN projects p ON p.id = s.project_id WHERE s.id = ?
+    """, (schedule_id,)).fetchone()
+    occupied = occupied_minutes(project_id, connection)
+    rows = connection.execute("""
+        SELECT scheduled_date, SUM(planned_minutes) FROM schedule_items
+        WHERE schedule_id = ? GROUP BY scheduled_date
+    """, (schedule_id,))
+    for day, minutes in rows:
+        if minutes > limit or minutes + occupied.get(date.fromisoformat(day), 0) > MINUTES_PER_DAY:
+            raise ValueError(f"{day}: превышен лимит проекта или суммарная нагрузка в 24 часа.")
+
+
 def save_schedule(schedule: Schedule) -> None:
     """Сохраняет расписание и его записи в базе данных."""
 
@@ -931,6 +965,8 @@ def save_schedule(schedule: Schedule) -> None:
                 ),
             )
 
+        if schedule.status == "active":
+            _check_activation(connection, schedule.id)
         connection.commit()
 
     except Exception:
@@ -1117,6 +1153,7 @@ def activate_schedule(schedule_id: int) -> bool:
     connection = get_connection()
 
     try:
+        connection.execute("BEGIN IMMEDIATE")
         cursor = connection.cursor()
 
         cursor.execute(
@@ -1134,6 +1171,7 @@ def activate_schedule(schedule_id: int) -> bool:
             return False
 
         project_id = row[0]
+        _check_activation(connection, schedule_id)
 
         cursor.execute(
             """
@@ -1171,6 +1209,7 @@ def confirm_schedule(schedule_id: int) -> bool:
     connection = get_connection()
 
     try:
+        connection.execute("BEGIN IMMEDIATE")
         cursor = connection.cursor()
 
         cursor.execute(
@@ -1188,6 +1227,7 @@ def confirm_schedule(schedule_id: int) -> bool:
             return False
 
         project_id = row[0]
+        _check_activation(connection, schedule_id)
 
         cursor.execute(
             """

@@ -1,6 +1,6 @@
 from datetime import date, timedelta
 
-from models import Project, Schedule, ScheduleItem, Task
+from models import MINUTES_PER_DAY, Project, Schedule, ScheduleItem, Task
 
 
 class CapacityError(ValueError):
@@ -22,8 +22,10 @@ def create_schedule(
     tasks: list[Task],
     start_date: date | None = None,
     schedule_id: int = 1,
+    occupied: dict[date, int] | None = None,
 ) -> Schedule:
 
+    occupied = occupied or {}
     if start_date is None:
         start_date = date.today()
 
@@ -133,7 +135,11 @@ def create_schedule(
 
                 used_minutes = daily_minutes.get(current_date, 0)
 
-                free_minutes = project.daily_available_minutes - used_minutes
+                day_budget = min(
+                    project.daily_available_minutes,
+                    MINUTES_PER_DAY - occupied.get(current_date, 0),
+                )
+                free_minutes = day_budget - used_minutes
 
                 if free_minutes <= 0:
                     current_date = next_working_day(
@@ -181,6 +187,7 @@ def reschedule_schedule(
     tasks: list[Task],
     start_date: date | None = None,
     schedule_id: int = 1,
+    occupied: dict[date, int] | None = None,
 ) -> Schedule:
     """
     Создаёт новое расписание на основании оставшейся работы.
@@ -193,5 +200,6 @@ def reschedule_schedule(
         tasks=tasks,
         start_date=start_date,
         schedule_id=schedule_id,
+        occupied=occupied,
     )
 

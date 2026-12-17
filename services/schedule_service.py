@@ -4,6 +4,7 @@ from datetime import date
 
 from database import (
     get_project,
+    occupied_minutes,
     get_tasks_by_project,
     save_schedule,
     get_schedule,
@@ -32,6 +33,7 @@ def create_and_save_schedule(
 
     # 2. Загружаем все задачи этого проекта.
     tasks = get_tasks_by_project(project_id)
+    occupied = occupied_minutes(project_id)
 
     # 3. Создаём расписание с помощью планировщика.
     schedule = create_schedule(
@@ -39,6 +41,7 @@ def create_and_save_schedule(
         tasks=tasks,
         start_date=start_date,
         schedule_id=schedule_id,
+        occupied=occupied,
     )
 
     # 3.1. Устанавливаем статус ожидания подтверждения.
@@ -50,6 +53,7 @@ def create_and_save_schedule(
         project=project,
         tasks=tasks,
         schedule=schedule,
+        occupied=occupied,
     )
 
     # Если есть ошибки, запрещаем сохранение.
@@ -88,6 +92,7 @@ def reschedule_and_save_schedule(
 
     # 2. Загружаем актуальные задачи проекта.
     tasks = get_tasks_by_project(project_id)
+    occupied = occupied_minutes(project_id)
 
     # 3. Создаём новое расписание.
     schedule = reschedule_schedule(
@@ -95,6 +100,7 @@ def reschedule_and_save_schedule(
         tasks=tasks,
         start_date=start_date,
         schedule_id=schedule_id,
+        occupied=occupied,
     )
 
     # 3.1. Новое расписание ожидает подтверждения пользователя.
@@ -106,6 +112,7 @@ def reschedule_and_save_schedule(
         project=project,
         tasks=tasks,
         schedule=schedule,
+        occupied=occupied,
     )
 
     if errors:
@@ -183,8 +190,9 @@ def propose_schedule(project_id: int, user_id: int, daily_limit: int | None = No
     """Создаёт новый вариант, не меняя активное расписание и настройки проекта."""
     with _schedule_transaction() as connection:
         project, tasks = _owned_project(project_id, user_id, daily_limit)
-        schedule = create_schedule(project, tasks)
-        errors = validate_schedule(project, tasks, schedule)
+        occupied = occupied_minutes(project.id, connection)
+        schedule = create_schedule(project, tasks, occupied=occupied)
+        errors = validate_schedule(project, tasks, schedule, occupied=occupied)
         if errors:
             raise ValueError('\n'.join(errors))
         connection.execute("UPDATE schedules SET status='rejected' WHERE project_id=? AND status='pending'", (project_id,))
@@ -207,7 +215,8 @@ def confirm_schedule_for_user(schedule_id: int, user_id: int, daily_limit: int |
         # У предложений до миграции лимит не сохранялся.
         limit = schedule.daily_limit if schedule.daily_limit is not None else daily_limit
         project, tasks = _owned_project(schedule.project_id, user_id, limit)
-        errors = validate_schedule(project, tasks, schedule)
+        occupied = occupied_minutes(project.id, connection)
+        errors = validate_schedule(project, tasks, schedule, occupied=occupied)
         if not schedule.items:
             raise ValueError("Нельзя подтвердить пустое расписание.")
         if any(item.scheduled_date < date.today() for item in schedule.items):
@@ -259,14 +268,15 @@ def _apply_progress(user_id: int, project_id: int, task_id: int | None,
             project.status = "completed"
         else:
             project.status = "active"
+            occupied = occupied_minutes(project.id, connection)
             try:
-                schedule = reschedule_schedule(project, tasks, start_date=start_date)
+                schedule = reschedule_schedule(project, tasks, start_date=start_date, occupied=occupied)
             except CapacityError as exc:
                 if task is None:
                     raise ProgressError("До дедлайна не хватает времени. Расписание не изменено.") from exc
                 # Сохраняем факт выполнения даже при просроченном дедлайне.
             if schedule is not None:
-                errors = validate_schedule(project, tasks, schedule)
+                errors = validate_schedule(project, tasks, schedule, occupied=occupied)
                 if errors:
                     raise ValueError(" ".join(errors))
 

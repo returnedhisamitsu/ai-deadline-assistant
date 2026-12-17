@@ -1,15 +1,17 @@
 
 from collections import defaultdict
 from datetime import date
-from models import Project, Schedule, Task
+from models import MINUTES_PER_DAY, Project, Schedule, Task
 
 
 def validate_schedule(
     project: Project,
     tasks: list[Task],
     schedule: Schedule,
+    occupied: dict[date, int] | None = None,
 ) -> list[str]:
     errors: list[str] = []
+    occupied = occupied or {}
 
     # 1. Проверяем, что расписание относится к нужному проекту.
     if schedule.project_id != project.id:
@@ -70,6 +72,12 @@ def validate_schedule(
 
     # 5. Проверяем дневной лимит.
     for scheduled_date, minutes in daily_minutes.items():
+        other = occupied.get(scheduled_date, 0)
+        if minutes + other > MINUTES_PER_DAY:
+            errors.append(
+                f"{scheduled_date}: всего {minutes + other} мин из {MINUTES_PER_DAY}. "
+                f"Другие проекты занимают {other} мин. Пересоздай расписание."
+            )
         if minutes > project.daily_available_minutes:
             errors.append(
                 f"{scheduled_date}: запланировано {minutes} минут, "
