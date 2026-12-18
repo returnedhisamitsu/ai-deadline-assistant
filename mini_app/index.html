@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport"
+          content="width=device-width, initial-scale=1.0">
+
+    <title>AI Deadline Assistant</title>
+
+    <link rel="stylesheet" href="style.css">
+
+    <script src="https://telegram.org/js/telegram-web-app.js"></script>
+    <script src="app.js" defer></script>
+</head>
+
+<body>
+    <main class="app">
+
+        <header class="header">
+            <div class="logo">AI</div>
+
+            <div>
+                <h1>Deadline Assistant</h1>
+                <p>Твой персональный планировщик</p>
+            </div>
+        </header>
+
+        <button id="refresh-button" class="back-button" type="button" hidden>
+            ↻ Обновить данные
+        </button>
+
+        <section id="projects-screen">
+
+            <h2>Мои проекты</h2>
+
+            <p class="subtitle">
+                Следи за задачами и дедлайнами
+            </p>
+
+            <div id="projects-list" class="list"></div>
+
+        </section>
+
+        <section id="details-screen" hidden>
+
+            <button id="back-button" class="back-button">
+                ← Все проекты
+            </button>
+
+            <h2 id="project-title"></h2>
+
+            <p id="project-description"
+               class="subtitle"></p>
+
+            <div id="project-progress"></div>
+
+            <h3 class="section-title">Задачи</h3>
+
+            <div id="tasks-list" class="list"></div>
+
+            <h3 class="section-title">Расписание</h3>
+
+            <div id="schedule-list" class="list"></div>
+
+        </section>
+
+        <footer>
+            AI Deadline Assistant · Telegram Mini App
+        </footer>
+
+    </main>
+</body>
+</html>
